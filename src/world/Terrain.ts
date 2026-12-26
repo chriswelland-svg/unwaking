@@ -6,6 +6,8 @@ import type { RegionDef } from '../data/types';
 const GRID = 256;                       // quads per side
 const CELL = WORLD_SIZE / GRID;         // metres per quad
 const HALF = WORLD_SIZE / 2;
+/** Ground-cover colour and density by region. */
+const GRASS: Record<string, [number, number]> = { shore: [0x8c9a5c, 1], salt: [0xc89a88, 0.05], weald: [0x5a7f86, 0.85], ribs: [0x9c9a72, 0.4], heart: [0x6a2c2c, 0.35] };
 const REGION_REACH: Record<string, number> = { heart: 0.62 };
 
 /**
@@ -17,6 +19,9 @@ export class Terrain {
   private n2 = new Noise2D(311);
   heights = new Float32Array((GRID + 1) * (GRID + 1));
   colors = new Float32Array((GRID + 1) * (GRID + 1) * 3);
+  /** Grass colour (rgb) and density (a) per grid point. */
+  cover = new Uint8Array((GRID + 1) * (GRID + 1) * 4);
+  /** Geometry only; the world gives it a material once the soil textures exist. */
   mesh!: THREE.Mesh;
   private settlementHeights = new Map<string, number>();
 
@@ -141,9 +146,53 @@ export class Terrain {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh = new THREE.Mesh(geo);
+    this.buildCover(geo.attributes.normal as THREE.BufferAttribute);
     this.mesh.name = 'terrain';
+  }
+
+  private buildCover(normals: THREE.BufferAttribute) {
+    const N = GRID + 1, c = new THREE.Color();
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const k = j * N + i, x = -HALF + i * CELL, z = -HALF + j * CELL, h = this.heights[k];
+      let density = 0;
+      c.setRGB(0, 0, 0);
+      if (h > 0.8) {
+        const w = this.regionWeights(x, z), g = new THREE.Color();
+        REGIONS.forEach((r, n) => { const [col, d] = GRASS[r.id] ?? [0x7a8a58, 0.5]; density += d * w[n]; g.setHex(col); c.r += g.r * w[n]; c.g += g.g * w[n]; c.b += g.b * w[n]; });
+        density *= smoothstep(0.72, 0.9, normals.getY(k)) * smoothstep(1.4, 3.2, h) * smoothstep(1.4, 3.6, this.roadDistance(x, z));
+        for (const s of SETTLEMENTS) density *= 0.35 + 0.65 * smoothstep(s.radius * 0.35, s.radius * 0.95, Math.hypot(x - s.center[0], z - s.center[1]));
+      }
+      // square-root encoding keeps the dark tints smooth in 8 bits
+      this.cover[k * 4] = Math.sqrt(c.r) * 255; this.cover[k * 4 + 1] = Math.sqrt(c.g) * 255; this.cover[k * 4 + 2] = Math.sqrt(c.b) * 255; this.cover[k * 4 + 3] = clamp(density, 0, 1) * 255;
+    }
+  }
+
+  coverTexture() {
+    const t = new THREE.DataTexture(this.cover, GRID + 1, GRID + 1, THREE.RGBAFormat);
+    t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+    return t;
+  }
+
+  /** Road strength at one texel per metre: much finer than the 4 m mesh. */
+  splatTexture() {
+    const S = 1024, data = new Uint8Array(S * S);
+    const m = WORLD_SIZE / S;
+    for (const road of ROADS) for (let i = 0; i < road.length - 1; i++) {
+      const [ax, az] = road[i], [bx, bz] = road[i + 1], pad = 6;
+      const x0 = Math.max(0, Math.floor((Math.min(ax, bx) - pad + HALF) / m)), x1 = Math.min(S - 1, Math.ceil((Math.max(ax, bx) + pad + HALF) / m));
+      const z0 = Math.max(0, Math.floor((Math.min(az, bz) - pad + HALF) / m)), z1 = Math.min(S - 1, Math.ceil((Math.max(az, bz) + pad + HALF) / m));
+      for (let pz = z0; pz <= z1; pz++) for (let px = x0; px <= x1; px++) {
+        const x = (px + 0.5) * m - HALF, z = (pz + 0.5) * m - HALF;
+        const wob = 0.9 * this.n2.noise(x * 0.09, z * 0.09);
+        const v = 255 * (1 - smoothstep(1.0, 3.6, distToSegment(x, z, ax, az, bx, bz) + wob));
+        const k = pz * S + px;
+        if (v > data[k]) data[k] = v;
+      }
+    }
+    const t = new THREE.DataTexture(data, S, S, THREE.RedFormat);
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+    return t;
   }
 
   private groundColor(x: number, z: number, h: number, i: number, j: number): number {

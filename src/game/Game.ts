@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { Input } from '../engine/Input';
 import { audio } from '../engine/Audio';
 import { clamp, lerpColor } from '../engine/math';
+import { Pipeline, type Look } from '../render/pipeline';
+import { ENV } from '../render/env';
 import { World, type Cell, type DoorData, type HarvestData, type Interactable } from '../world/World';
 import { itemPickupMesh } from '../world/Models';
 import { setGame } from './ctx';
@@ -38,6 +40,7 @@ const FREE_BEDS = ['int_maren_hut'];
 
 export class Game {
   renderer: THREE.WebGLRenderer;
+  pipeline: Pipeline;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(72, 1, 0.08, 1200);
   input: Input;
@@ -79,6 +82,10 @@ export class Game {
     this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}') };
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.pipeline = new Pipeline(this.renderer);
+    this.pipeline.look = ENV.uLook.value = Number(new URLSearchParams(location.search).get('look') ?? 0) as Look;
     this.canvas = this.renderer.domElement;
     this.canvas.id = 'game-canvas';
     container.appendChild(this.canvas);
@@ -339,12 +346,19 @@ export class Game {
   }
 
   private render(_dt: number) {
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
-    if (!this.player.dead) {
-      this.renderer.clearDepth();
-      this.renderer.render(this.viewModel.scene, this.viewModel.camera);
-    }
+    this.draw(!this.player.dead);
+  }
+
+  /** Draw the current scene through the post-processing pipeline. */
+  draw(hands: boolean) {
+    const sky = this.world.sky;
+    ENV.uTime.value = performance.now() / 1000;
+    ENV.uFogRange.value.set(this.fog.near, this.fog.far);
+    ENV.uFogCol.value.copy(this.fog.color);
+    if (!this.currentCell?.interior) this.world.updateView(this.camera.position);
+    this.pipeline.exposure = sky.exposure;
+    this.pipeline.aoFar = Math.min(70, this.fog.far * 0.45);
+    this.pipeline.render(this.scene, this.camera, hands ? this.viewModel : null, ENV.uTime.value);
   }
 
   private menuAngle = 0;
@@ -361,8 +375,7 @@ export class Game {
     this.camera.lookAt(0, 20, -120);
     this.world.sky.update(17.5, 0x9aa8b0, this.camera.position, 0);
     this.fog.color.copy(this.world.sky.fogColor); this.fog.near = 80; this.fog.far = 700;
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
+    this.draw(false);
   }
 
   private updateEnvironment(_dt: number) {
@@ -388,7 +401,7 @@ export class Game {
       const nightF = 0.55 + 0.45 * this.world.sky.daylight;
       this.fog.near = near * vd * nightF;
       this.fog.far = far * vd * (0.6 + 0.4 * this.world.sky.daylight) * (1 - dream * 0.4);
-      this.camera.far = Math.max(400, this.fog.far + 50);
+      this.camera.far = 1200;
       this.renderer.setClearColor(this.fog.color);
       this.world.sky.ambient.intensity += nightEye / 100;
       // regions

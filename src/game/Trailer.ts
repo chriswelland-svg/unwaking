@@ -250,8 +250,8 @@ export class Trailer {
     (g as unknown as { updateEnvironment(dt: number): void }).updateEnvironment(dt);
     cam.aspect = W / H; cam.updateProjectionMatrix();
     const r = g.renderer;
-    r.clear(); r.render(g.scene, cam);
-    if (shot.firstPerson) { r.clearDepth(); g.viewModel.camera.aspect = W / H; g.viewModel.camera.updateProjectionMatrix(); r.render(g.viewModel.scene, g.viewModel.camera); }
+    if (shot.firstPerson) { g.viewModel.camera.aspect = W / H; g.viewModel.camera.updateProjectionMatrix(); }
+    g.draw(!!shot.firstPerson);
     // composite: footage, letterbox, fades, caption
     ctx.drawImage(r.domElement, 0, 0, W, H);
     const bar = Math.round(H * 0.11);

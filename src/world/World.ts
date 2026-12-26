@@ -7,8 +7,9 @@ import { Rng, hashString } from '../engine/math';
 import { CollisionWorld } from './Collision';
 import { Terrain } from './Terrain';
 import { Sky } from './Sky';
+import { GrassField, heightTexture, seaMesh, terrainMaterial } from './Ground';
 import {
-  GRASS_TINT, VC_BASIC, VC_MAT, buildingModel, containerModel, dockMesh, furnitureModel, itemPickupMesh, merge, part, M, propGeometry, roomShell, signpost,
+  GRASS_TINT, VC_BASIC, VC_MAT, buildingModel, containerModel, dockMesh, furnitureModel, itemPickupMesh, merge, part, M, propGeometry, ribGeometry, roomShell, signpost, solid,
 } from './Models';
 import {
   BUILDINGS, CONTAINERS, DOCKS, INTERIORS, PLACED_ITEMS, REGIONS, RIBCAGE, SETTLEMENTS, SIGNPOSTS, SPAWN_POINTS, WORLD_SIZE,
@@ -61,6 +62,11 @@ export class Cell {
   }
 }
 
+/** Authored light colours are very saturated; mix in white so surfaces keep their own colour. */
+const firelight = (hex: number) => new THREE.Color(hex).lerp(new THREE.Color(1, 0.86, 0.7), 0.5);
+
+const TILE = 128; // metres per scatter tile
+
 const HARVEST_ITEM: Partial<Record<PropKind, string>> = {
   glowcap: 'ing_glowcap', saltbloom: 'ing_saltbloom', bloodmoss: 'ing_bloodmoss', 'pale-reed': 'ing_pale_reed', kelp: 'ing_kelp',
 };
@@ -70,17 +76,20 @@ export class World {
   terrain: Terrain;
   sky = new Sky();
   water: THREE.Mesh;
+  grass: GrassField;
   exterior: Cell;
   private cells = new Map<string, Cell>();
   private doorOutside = new Map<string, { pos: [number, number]; yaw: number }>();
   campfires: THREE.Object3D[] = [];
+  private scatter: THREE.InstancedMesh[] = [];
 
   constructor() {
     this.terrain = new Terrain();
-    const wgeo = new THREE.PlaneGeometry(4000, 4000, 1, 1); wgeo.rotateX(-Math.PI / 2);
-    this.water = new THREE.Mesh(wgeo, new THREE.MeshLambertMaterial({ color: 0x2a4a5a, transparent: true, opacity: 0.82 }));
-    this.water.position.y = 0;
-    this.water.renderOrder = 1;
+    const height = heightTexture(this.terrain);
+    this.terrain.mesh.material = terrainMaterial(this.terrain.splatTexture());
+    this.terrain.mesh.receiveShadow = true;
+    this.water = seaMesh(height);
+    this.grass = new GrassField(height, this.terrain.coverTexture());
     this.exterior = this.buildExterior();
     this.cells.set('exterior', this.exterior);
   }
@@ -106,7 +115,7 @@ export class World {
     const t = this.terrain;
     cell.groundFn = (x, z) => t.heightAt(x, z);
     cell.root.add(t.mesh);
-    cell.root.add(this.water);
+    cell.root.add(this.water, this.grass.mesh);
     const rng = new Rng(4242);
 
     // buildings
@@ -121,7 +130,7 @@ export class World {
       model.group.position.set(b.pos[0], gy, b.pos[1]);
       model.group.rotation.y = yaw;
       // skirt below to hide gaps on slopes
-      const skirt = new THREE.Mesh(merge([part(new THREE.BoxGeometry(w * 0.98, 6, d * 0.98), 0x5a5048, M(0, -3, 0))]), VC_MAT);
+      const skirt = solid(merge([part(new THREE.BoxGeometry(w * 0.98, 6, d * 0.98), 0x5a5048, M(0, -3, 0))]), VC_MAT);
       if (!['tent', 'roost', 'crystal', 'stump', 'cave'].includes(b.style)) model.group.add(skirt);
       cell.root.add(model.group);
       const colW = b.style === 'tent' ? Math.max(w, d) * 0.85 : b.style === 'roost' ? 1 : w;
@@ -163,7 +172,7 @@ export class World {
     for (const [z, R, broken, tilt] of RIBCAGE.arches) {
       const arc = Math.PI * (1 - broken);
       const base = Math.min(t.heightAt(RIBCAGE.x + R, z), t.heightAt(RIBCAGE.x - R, z)) - 3;
-      const g = new THREE.Mesh(merge([part(new THREE.TorusGeometry(R, 2.2, 7, 26, arc), 0xe8e2d0, undefined, 0.3, Math.round(z))]), VC_MAT);
+      const g = solid(ribGeometry(R, 2.7, arc, Math.abs(Math.round(z))));
       g.position.set(RIBCAGE.x, base, z);
       g.rotation.x = tilt;
       cell.root.add(g);
@@ -174,7 +183,7 @@ export class World {
     const vert = propGeometry('vertebra');
     for (let i = 0; i < 7; i++) {
       const z = -250 - i * 26, x = -64 - Math.sin(i * 0.7) * 4;
-      const m = new THREE.Mesh(vert.geo, VC_MAT);
+      const m = solid(vert.geo, VC_MAT);
       m.position.set(x, t.heightAt(x, z) - 1.5, z);
       m.rotation.y = i * 0.3;
       m.scale.setScalar(1.6);
@@ -192,7 +201,7 @@ export class World {
     }
 
     // wreck of the Grey Mercy
-    const wreck = new THREE.Mesh(propGeometry('wreck').geo, VC_MAT);
+    const wreck = solid(propGeometry('wreck').geo, VC_MAT);
     wreck.position.set(128, t.heightAt(128, 414) - 0.5, 414);
     wreck.rotation.y = 0.9;
     cell.root.add(wreck);
@@ -202,12 +211,12 @@ export class World {
     for (const [x, z] of [[20, 342], [-300, 32], [370, -110], [300, 64]] as [number, number][]) {
       const y = t.heightAt(x, z);
       const fire = new THREE.Group();
-      fire.add(new THREE.Mesh(merge([
+      fire.add(solid(merge([
         part(new THREE.CylinderGeometry(0.08, 0.08, 1.2, 4), 0x3a2a1a, M(0, 0.1, 0, 0, 0, 1.3)),
         part(new THREE.CylinderGeometry(0.08, 0.08, 1.2, 4), 0x3a2a1a, M(0, 0.1, 0, 1.3, 0, 0)),
         ...Array.from({ length: 8 }, (_, i) => part(new THREE.DodecahedronGeometry(0.2, 0), 0x6a6460, M(Math.cos(i * 0.8) * 0.75, 0.08, Math.sin(i * 0.8) * 0.75))),
       ]), VC_MAT));
-      const flame = new THREE.Mesh(merge([part(new THREE.ConeGeometry(0.35, 1.0, 5), 0xff8020, M(0, 0.55, 0)), part(new THREE.ConeGeometry(0.2, 0.7, 5), 0xffe060, M(0.05, 0.45, 0.05))]), VC_BASIC);
+      const flame = solid(merge([part(new THREE.ConeGeometry(0.35, 1.0, 5), 0xff8020, M(0, 0.55, 0)), part(new THREE.ConeGeometry(0.2, 0.7, 5), 0xffe060, M(0.05, 0.45, 0.05))]), VC_BASIC);
       flame.name = 'flame';
       fire.add(flame);
       const light = new THREE.PointLight(0xff8030, 30, 22, 1.2);
@@ -293,33 +302,55 @@ export class World {
     const col = new THREE.Color();
     for (const [kind, list] of byKind) {
       if (!list.length) continue;
-      const model = propGeometry(kind);
-      const mat = model.basic ? VC_BASIC : (kind === 'grass' || kind === 'ribArch' ? new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }) : VC_MAT);
-      const mesh = new THREE.InstancedMesh(model.geo, mat, list.length);
       const harvestItem = HARVEST_ITEM[kind];
-      list.forEach((p, i) => {
-        tmp.position.set(p.x, p.y - (kind === 'boulder' ? 0.6 : 0), p.z);
-        tmp.rotation.set(0, p.yaw, 0);
-        tmp.scale.setScalar(p.s);
-        tmp.updateMatrix();
-        mesh.setMatrixAt(i, tmp.matrix);
-        if (kind === 'grass') mesh.setColorAt(i, col.setHex(GRASS_TINT[p.region] ?? 0x8a9a70).multiplyScalar(0.85 + Math.random() * 0.3));
-        if (model.collide > 0) {
-          if (kind === 'ribArch') cell.collision.addCircle(p.x, p.z, model.collide * p.s);
-          else cell.collision.addCircle(p.x, p.z, model.collide * p.s, p.y - 1, p.y + model.height * p.s);
-        }
-        if (harvestItem) {
-          cell.interactables.push({
-            kind: 'harvest', id: `h_${kind}_${i}`, pos: new THREE.Vector3(p.x, p.y + 0.3, p.z), label: HARVEST_NAME[harvestItem] ?? kind,
-            data: { item: harvestItem, mesh, index: i, matrix: tmp.matrix.clone() } as HarvestData,
-          });
-        }
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.computeBoundingSphere();
-      mesh.name = `props:${kind}`;
-      cell.root.add(mesh);
+      const looks = harvestItem ? 1 : 3;
+      const models = Array.from({ length: looks }, (_, l) => propGeometry(kind, 0, l));
+      const big = models[0].height > 3;
+      // one instanced mesh per look and map tile, so whole tiles can be skipped when off screen
+      const tiles = new Map<string, number[]>();
+      list.forEach((p, i) => { const k = `${i % looks},${Math.floor(p.x / TILE)},${Math.floor(p.z / TILE)}`; const t = tiles.get(k); if (t) t.push(i); else tiles.set(k, [i]); });
+      const harvests: Interactable[] = [];
+      for (const [k, ids] of tiles) {
+        const model = models[Number(k.split(',')[0])];
+        const mesh = new THREE.InstancedMesh(model.geo, model.basic ? VC_BASIC : VC_MAT, ids.length);
+        mesh.receiveShadow = true;
+        mesh.castShadow = kind !== 'grass' && kind !== 'kelp' && kind !== 'glowcap';
+        ids.forEach((i, n) => {
+          const p = list[i];
+          tmp.position.set(p.x, p.y - (kind === 'boulder' ? 0.6 : 0), p.z);
+          tmp.rotation.set(0, p.yaw, 0);
+          tmp.scale.setScalar(p.s);
+          tmp.updateMatrix();
+          mesh.setMatrixAt(n, tmp.matrix);
+          if (kind === 'grass') mesh.setColorAt(n, col.setHex(GRASS_TINT[p.region] ?? 0xb0ad70).multiplyScalar(0.8 + Math.random() * 0.4));
+          else if (!harvestItem) mesh.setColorAt(n, col.setScalar(0.82 + Math.random() * 0.3));
+          if (model.collide > 0) {
+            if (kind === 'ribArch') cell.collision.addCircle(p.x, p.z, model.collide * p.s);
+            else cell.collision.addCircle(p.x, p.z, model.collide * p.s, p.y - 1, p.y + model.height * p.s);
+          }
+          if (harvestItem) {
+            harvests[i] = {
+              kind: 'harvest', id: `h_${kind}_${i}`, pos: new THREE.Vector3(p.x, p.y + 0.3, p.z), label: HARVEST_NAME[harvestItem] ?? kind,
+              data: { item: harvestItem, mesh, index: n, matrix: tmp.matrix.clone() } as HarvestData,
+            };
+          }
+        });
+        mesh.computeBoundingSphere();
+        mesh.name = `props:${kind}`;
+        mesh.userData.range = big ? 0 : kind === 'rock' ? 220 : 110; // metres past which small dressing is skipped
+        this.scatter.push(mesh);
+        cell.root.add(mesh);
+      }
+      cell.interactables.push(...harvests);
+    }
+  }
+
+  /** Per-frame dressing: grass follows the camera, distant small props are skipped. */
+  updateView(cam: THREE.Vector3) {
+    this.grass.update(cam);
+    for (const m of this.scatter) {
+      const range = m.userData.range as number;
+      if (range) { const s = m.boundingSphere!; m.visible = Math.hypot(s.center.x - cam.x, s.center.z - cam.z) - s.radius < range; }
     }
   }
 
@@ -379,11 +410,11 @@ export class World {
       if (fm.size) cell.collision.addBox(f.pos[0], f.pos[1], fm.size[0], fm.size[1], f.yaw ?? 0, -1, f.kind === 'rug' ? -1 : 3);
       if (f.kind === 'bed') cell.interactables.push({ kind: 'bed', id: `bed_${def.id}_${f.pos[0]}_${f.pos[1]}`, pos: new THREE.Vector3(f.pos[0], 0.6, f.pos[1]), label: 'Bed', data: { cell: def.id } });
       if (fm.light && !def.lights.some((l) => Math.hypot(l.pos[0] - f.pos[0], l.pos[1] - f.pos[1]) < 2.5)) {
-        const pl = new THREE.PointLight(fm.light, 9, 9, 1.2); pl.position.set(f.pos[0], 1.3, f.pos[1]); cell.root.add(pl);
+        const pl = new THREE.PointLight(firelight(fm.light), 9, 9, 1.2); pl.position.set(f.pos[0], 1.3, f.pos[1]); cell.root.add(pl);
       }
     }
     for (const l of def.lights) {
-      const pl = new THREE.PointLight(l.color, (l.intensity ?? 1.6) * 9, Math.max(w, d) * 1.8, 1.1);
+      const pl = new THREE.PointLight(firelight(l.color), (l.intensity ?? 1.6) * 9, Math.max(w, d) * 1.8, 1.1);
       pl.position.set(l.pos[0], h * 0.7, l.pos[1]);
       cell.root.add(pl);
     }
@@ -482,13 +513,13 @@ export class World {
         }
       }
     }
-    cell.root.add(new THREE.Mesh(merge(parts), VC_MAT));
+    cell.root.add(solid(merge(parts), VC_MAT));
 
     // entry & exit (south wall of the first room)
     const r0 = rooms[0];
     cell.entry = { pos: [r0.x, r0.z + r0.d / 2 - 2], yaw: 0 };
     const out = this.doorOutside.get(def.id);
-    const door = new THREE.Mesh(merge([part(new THREE.BoxGeometry(1.6, 2.4, 0.2), 0x2a1a10, M(0, 1.2, 0)), part(new THREE.TorusGeometry(1.1, 0.18, 5, 10, Math.PI), 0xb0a890, M(0, 2.2, 0))]), VC_MAT);
+    const door = solid(merge([part(new THREE.BoxGeometry(1.6, 2.4, 0.2), 0x2a1a10, M(0, 1.2, 0)), part(new THREE.TorusGeometry(1.1, 0.18, 5, 10, Math.PI), 0xb0a890, M(0, 2.2, 0))]), VC_MAT);
     door.position.set(r0.x, 0, r0.z + r0.d / 2 - 0.15);
     cell.root.add(door);
     cell.interactables.push({ kind: 'door', id: `exit_${def.id}`, pos: new THREE.Vector3(r0.x, 1.2, r0.z + r0.d / 2 - 0.4), label: 'Vhal (outside)', data: { to: 'exterior', pos: out?.pos ?? [0, 0], yaw: out?.yaw ?? 0, label: 'Vhal (outside)' } as DoorData });
@@ -509,7 +540,7 @@ export class World {
     const theme = g.theme;
     const prop = (kind: PropKind, x: number, z: number, s = 1, collide = 0) => {
       const pm = propGeometry(kind, Math.floor(rng.range(0, 5)));
-      const m = new THREE.Mesh(pm.geo, pm.basic ? VC_BASIC : VC_MAT);
+      const m = solid(pm.geo, pm.basic ? VC_BASIC : VC_MAT);
       m.position.set(x, 0, z); m.rotation.y = rng.range(0, 6); m.scale.setScalar(s);
       cell.root.add(m);
       if (collide > 0) cell.collision.addCircle(x, z, collide * s);
@@ -539,7 +570,7 @@ export class World {
           const side = rng.chance(0.5) ? -1 : 1;
           veins.push(part(new THREE.CylinderGeometry(0.15, 0.25, H, 5), 0x8a1028, M(r.x + side * (r.w / 2 - 0.35), H / 2, rz(), rng.range(-0.3, 0.3), 0, 0), 0.06, 40 + k));
         }
-        cell.root.add(new THREE.Mesh(merge(veins), VC_MAT));
+        cell.root.add(solid(merge(veins), VC_MAT));
         for (let k = 0; k < rng.int(1, 3); k++) {
           const growth = new THREE.Mesh(new THREE.SphereGeometry(rng.range(0.4, 0.8), 7, 5), new THREE.MeshBasicMaterial({ color: rng.pick([0xff3060, 0xff6080, 0xc040ff]) }));
           growth.position.set(rx(), rng.range(0.3, H - 1), r.x > 0 ? r.z - r.d / 2 + 0.6 : r.z + r.d / 2 - 0.6);
