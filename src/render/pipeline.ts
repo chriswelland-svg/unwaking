@@ -97,12 +97,13 @@ void main() {
   float wob = sin(gl_FragCoord.y * 0.031) * 1.4 + sin(gl_FragCoord.x * 0.017) * 1.4;
   float s1 = abs(fract((h.x + h.y + wob) / 6.5) - 0.5) * 2.0, s2 = abs(fract((h.x - h.y - wob) / 6.5) - 0.5) * 2.0;
   float t1 = 1.0 - smoothstep(0.03, 0.105, l), t2 = 1.0 - smoothstep(0.006, 0.032, l);
-  float ink = max(smoothstep(1.0 - 0.62 * t1, 1.12 - 0.62 * t1, s1) * t1, smoothstep(1.0 - 0.6 * t2, 1.12 - 0.6 * t2, s2) * t2);
+  float ink = max(smoothstep(1.0 - 0.52 * t1, 1.12 - 0.52 * t1, s1) * t1, smoothstep(1.0 - 0.4 * t2, 1.12 - 0.4 * t2, s2) * t2);
   if (sky && uInterior < 0.5) ink *= 0.25;
   // darks lift to a sepia wash so the hatching, not blackness, carries the shadow
-  vec3 wash = mix(vec3(0.050, 0.036, 0.034), c, smoothstep(0.0, 0.06, l) * 0.75 + 0.25) ;
-  c = max(c, wash * 0.62);
-  c = mix(c, c * 0.26, ink * 0.8);
+  vec3 hue = c / max(l, 0.0008), sepia = (sky && uInterior < 0.5) ? vec3(0.70, 0.95, 1.60) : vec3(1.30, 0.95, 0.80);
+  float floorL = (sky && uInterior < 0.5) ? 0.020 : 0.052;
+  c = mix(c, mix(sepia, clamp(hue, 0.0, 2.2), 0.45) * (floorL + l * 0.55), 1.0 - smoothstep(0.0, floorL * 2.2, l));
+  c = mix(c, c * 0.34, ink * 0.8);
   float g = lum(c);
   if (sky) c = mix(c, g * vec3(1.06, 1.0, 0.88), 0.35 * (1.0 - uInterior)); // skies fade first on old paper
   c = mix(vec3(g) * vec3(1.05, 0.99, 0.90), c, 0.86);

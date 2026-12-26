@@ -46,7 +46,7 @@ export const REGIONS: RegionDef[] = [
   },
   {
     id: 'heart', name: 'The Heartwound', center: [0, 0], baseHeight: 22, heightAmp: 8, roughness: 1.6,
-    colors: [0x3a1418, 0x6a2028, 0x8a4038], fogColor: 0x4a1a28, fogNear: 10, fogFar: 120,
+    colors: [0x3a1418, 0x6a2028, 0x8a4038], fogColor: 0x6a3440, fogNear: 20, fogFar: 190,
     props: [{ kind: 'bone', density: 2.5 }, { kind: 'deadTree', density: 1.0 }, { kind: 'bloodmoss', density: 1.2 }, { kind: 'boulder', density: 0.8 }],
     spawns: [{ creature: 'sleepwalker', weight: 3 }, { creature: 'dreamrot_hound', weight: 2 }, { creature: 'marrow_wraith', weight: 1 }],
     spawnCount: 14, dreamrot: 0.6, ambience: 'heart',
