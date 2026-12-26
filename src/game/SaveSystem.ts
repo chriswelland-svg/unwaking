@@ -2,7 +2,7 @@
 import type { WorldState } from './State';
 
 const PREFIX = 'unwaking_save_';
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 export interface SaveMeta { slot: string; name: string; level: number; cell: string; time: number; saved: number }
 
@@ -51,6 +51,11 @@ function migrate(st: WorldState): WorldState {
   st.player.perks ??= [];
   st.player.hotbar ??= [null, null, null, null, null, null];
   st.player.coating ??= null;
+  // version 3: summoned creatures are saved. Allies lost to an earlier load come back at the next way into the heart.
+  if (!st.summoned) {
+    st.summoned = [];
+    for (const who of ['choir', 'wardens', 'hollowkin']) if (st.vars[`heart_came_${who}`]) st.vars[`heart_came_${who}`] = 0;
+  }
   st.version = SAVE_VERSION;
   return st;
 }

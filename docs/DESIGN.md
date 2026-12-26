@@ -172,7 +172,18 @@ Fights are simple to play. The build, the gear and the preparation decide them.
 - **Factions:** join through dialogue. Ranks need quest progress plus skill thresholds.
 - **Services:** barter, training (paid skill-ups, at most 5 per level), spells, spellmaking, travel and healing.
 
-### 6.5 World simulation
+### 6.5 The final fights
+- **What decides them.** An unprepared character should usually lose to the Sleeper's Dream, a stocked one should usually
+  win, and paid debts should make up for thin supplies. Lucidity is as much of a threat as health, so Waking Draughts
+  matter as much as healing.
+- **The Sleeper's Dream** resists frost and most steel, takes no poison, and burns. Rime Ward blunts its Lash; Saltfire
+  Oil is the best answer for any weapon. It has enough balance that shock cannot hold it still.
+- **The first chamber.** At most five echoes of cruelty and three hounds. Echoes of cruelty are weaker than echoes of
+  mercy, because they come at one person all at once.
+- **Allies** follow the player's footsteps, make way in corridors, only chase what they can see, and are kept in saves.
+- **No wearing it down.** Living creatures recover when an hour passes without the player, or while the player rests.
+
+### 6.6 World simulation
 - Time: 1 real second = 30 game seconds (one game day is 48 real minutes). Rest/Wait with **T**.
 - NPC schedules: day position and night position (home).
 - Respawn: wilderness creatures come back 3 game days after you kill them. Named enemies never return.

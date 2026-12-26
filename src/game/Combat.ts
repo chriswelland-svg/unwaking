@@ -212,7 +212,7 @@ export class Combat {
     dmg *= through;
     p.takeDamage(dmg, 'physical', a);
     audio.play('hit', hit.glance ? 0.3 : 0.6);
-    if (a.creature?.dream) p.changeLucidity(-(2 + a.level * 0.3) * through * Math.min(1, hit.mult)); // a turned blow disturbs the mind less too
+    if (a.creature?.dream) p.changeLucidity(-(2 + a.level * 0.2) * through * Math.min(1, hit.mult)); // a turned blow disturbs the mind less too
   }
 
   fireArrow(owner: Combatant, from: THREE.Vector3, dir: THREE.Vector3, damage: number, speed: number, ammo?: string, pierce = false) {
@@ -283,7 +283,9 @@ export class Combat {
       const victims: Combatant[] = [];
       if (hit) victims.push(hit);
       const friendlyOwner = pr.owner.isPlayer || (pr.owner as Actor).ally;
-      if (area > 0) for (const t of [...G.actors.active, G.player]) if (!t.dead && !victims.includes(t) && t.pos.distanceTo(pr.pos) < area + 1 && !(friendlyOwner && (t.isPlayer || (t as Actor).ally))) victims.push(t);
+      // the burst spares whoever cast it and those on the same side
+      const spared = (t: Combatant) => t === pr.owner || friendlyOwner === (t.isPlayer || (t as Actor).ally);
+      if (area > 0) for (const t of [...G.actors.active, G.player]) if (!t.dead && !victims.includes(t) && t.pos.distanceTo(pr.pos) < area + 1 && !spared(t)) victims.push(t);
       for (const v of victims) {
         const scale = (pr.scale ?? 1) * (v === G.player && v === hit ? this.guard(pr.pos.clone().sub(pr.vel), 12, true) : 1);
         for (const e of targetEffects) v.applyEffect(e, pr.spell.id, pr.owner, pr.owner.isPlayer ? G.magic.scaleFor(e, scale) : scale);

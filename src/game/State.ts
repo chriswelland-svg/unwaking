@@ -49,6 +49,8 @@ export interface LedgerVerse { text: string; weight: number; time: number }
 export interface NpcState { dead?: boolean; disposition?: number; hostile?: boolean; disabled?: boolean; cell?: string; pos?: [number, number]; inventory?: InvEntry[]; gold?: number }
 export interface ContainerState { items: InvEntry[]; gold: number; unlocked?: boolean }
 export interface CorpseState { items: InvEntry[]; gold: number; time: number; cell: string; pos: [number, number, number]; name: string }
+/** A creature that a quest or an event brought into the world, as opposed to one that belongs to a cell. */
+export interface SummonedState { id: string; creature: string; cell: string; pos: [number, number]; health: number; tag?: string; ally: boolean }
 export interface DroppedItem { id: string; item: string; count: number; cell: string; pos: [number, number, number] }
 
 export interface WorldState {
@@ -66,6 +68,7 @@ export interface WorldState {
   killed: Record<string, number>;   // actor id → time killed
   corpses: Record<string, CorpseState>;
   dropped: DroppedItem[];
+  summoned: SummonedState[];        // written when saving
   harvested: Record<string, number>;
   customItems: ItemDef[];
   customSpells: SpellDef[];

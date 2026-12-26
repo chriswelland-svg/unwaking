@@ -450,9 +450,9 @@ export class Player extends Combatant {
     let nx = this.pos.x + this.vel.x * dt, nz = this.pos.z + this.vel.z * dt;
     let ny = this.pos.y + this.vel.y * dt;
     [nx, nz] = cell.collision.resolve(nx, nz, this.radius, ny, this.sneaking ? 1.2 : 1.75);
-    // actors push back
+    // actors push back, except allies, who make way
     for (const a of G.actors.active) {
-      if (a.dead) continue;
+      if (a.dead || a.ally) continue;
       const dx = nx - a.pos.x, dz = nz - a.pos.z, d = Math.hypot(dx, dz), min = this.radius + a.radius;
       if (d < min && d > 1e-4 && Math.abs(a.pos.y - ny) < 1.8) { nx = a.pos.x + (dx / d) * min; nz = a.pos.z + (dz / d) * min; }
     }

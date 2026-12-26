@@ -10,17 +10,23 @@ import type { Cell } from '../world/World';
 
 const RESPAWN_HOURS = 72;
 const CORPSE_HOURS = 48;
+const HEAL_HOURS = 1;
+const TRAIL_STEP = 1.5;
+const TRAIL_LENGTH = 80;
 
 export class ActorManager {
   all = new Map<string, Actor>();
   group = new THREE.Group();
   activeCell = '';
   private spawnedCells = new Set<string>();
+  private trail: THREE.Vector3[] = []; // the player's latest footprints in this cell
+  private leftAt = new Map<string, number>(); // cell → when the player last walked out of it
 
   reset() {
     this.all.clear();
     this.group.clear();
     this.spawnedCells.clear();
+    this.leftAt.clear();
     this.activeCell = '';
   }
 
@@ -104,8 +110,32 @@ export class ActorManager {
     return a;
   }
 
+  /** Remember the creatures that no cell would bring back by itself. */
+  writeBack() {
+    G.state.summoned = [...this.all.values()]
+      .filter((a) => a.creature && a.id.startsWith('dyn_') && !a.dead && !a.phantom)
+      .map((a) => ({ id: a.id, creature: a.creature!.id, cell: a.cell, pos: [a.pos.x, a.pos.z], health: a.health, tag: a.tag, ally: a.ally }));
+  }
+
+  restoreSummoned() {
+    for (const s of G.state.summoned) {
+      const a = this.makeCreature({ id: s.id, creature: s.creature, cell: s.cell, pos: s.pos, tag: s.tag }, s.id);
+      if (!a) continue;
+      a.place(s.pos[0], s.pos[1], Math.random() * 6);
+      a.health = s.health;
+      if (s.ally) { a.ally = true; a.hostile = false; }
+    }
+  }
+
+  /** Wounds close when an hour passes without a fight, on both sides. */
+  recover(cellId: string) { for (const a of this.inCell(cellId)) if (!a.dead && a.creature) a.health = a.maxHealth; }
+
   setActiveCell(cellId: string) {
+    const now = G.state.time;
+    if (this.activeCell && this.activeCell !== cellId) this.leftAt.set(this.activeCell, now);
+    if (now - (this.leftAt.get(cellId) ?? now) >= HEAL_HOURS) this.recover(cellId);
     this.activeCell = cellId;
+    this.trail = [];
     this.group.clear();
     const cell = G.world.getCell(cellId);
     if (!this.spawnedCells.has(cellId)) this.ensureSpawns(cell);
@@ -137,9 +167,19 @@ export class ActorManager {
       const foe = (a.kind === 'creature' && (a.hostile || a.creature?.aggression === 'hostile')) || (a.target != null && (a.target.isPlayer || (a.target as Actor).ally));
       if (!foe) continue;
       const d = a.pos.distanceTo(self.pos);
-      if (d < bd) { bd = d; best = a; }
+      if (d < bd && self.hasLineTo(a)) { bd = d; best = a; }
     }
     return best;
+  }
+
+  /** Where a follower who has lost sight of the player should walk: the latest footprint it can see. */
+  trailTo(self: Actor): THREE.Vector3 | null {
+    const cell = G.world.getCell(this.activeCell);
+    for (let i = this.trail.length - 1; i >= 0; i--) {
+      const f = this.trail[i];
+      if (!cell.collision.lineBlocked(self.pos.x, self.pos.z, f.x, f.z, self.pos.y + 1.2)) return f;
+    }
+    return null;
   }
 
   isTagDead(tag: string) { return G.state.vars[`killed_tag_${tag}`] === 1; }
@@ -173,6 +213,8 @@ export class ActorManager {
 
   update(dt: number) {
     const p = G.player;
+    const step = this.trail[this.trail.length - 1];
+    if (!step || step.distanceTo(p.pos) > TRAIL_STEP) { this.trail.push(p.pos.clone()); if (this.trail.length > TRAIL_LENGTH) this.trail.shift(); }
     const interior = G.world.getCell(this.activeCell).interior;
     for (const a of this.all.values()) {
       if (a.cell !== this.activeCell) continue;
