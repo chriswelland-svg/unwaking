@@ -32,6 +32,9 @@ export class Audio {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
   }
 
+  /** Resume sound that the browser is holding back until the player does something. */
+  wake() { if (this.ctx?.state === 'suspended') void this.ctx.resume(); }
+
   setVolume(v: number) { this.volume = v; if (this.master) this.master.gain.value = v; }
 
   private noise(dur: number, freq: number, q: number, type: BiquadFilterType, gain: number, when = 0, sweepTo?: number) {
@@ -88,6 +91,29 @@ export class Audio {
       case 'whisper': this.noise(1.2, 2500, 6, 'bandpass', 0.12 * v, 0, 1800); break;
       case 'journal': this.noise(0.2, 3000, 1, 'highpass', 0.12 * v); this.tone(880, 0.3, 'sine', 0.06 * v, 0.05); break;
     }
+  }
+
+  private weatherNow = '';
+  private weatherBed: { patter: GainNode; roar: GainNode; breath: GainNode } | null = null;
+  /** Rain and dreamrot haze, laid over the region's own ambience. Indoors only the roar on the roof comes through. */
+  setWeather(rain: number, haze: number, indoors: boolean) {
+    const key = `${rain.toFixed(2)} ${haze.toFixed(2)} ${indoors}`;
+    if (!this.ctx || key === this.weatherNow) return;
+    this.weatherNow = key;
+    const c = this.ctx;
+    if (!this.weatherBed) {
+      if (rain + haze === 0) return;
+      const band = (type: BiquadFilterType, freq: number, q: number) => {
+        const src = c.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
+        const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+        const g = c.createGain(); g.gain.value = 0;
+        src.connect(f); f.connect(g); g.connect(this.amb); src.start(0, Math.random());
+        return g;
+      };
+      this.weatherBed = { patter: band('highpass', 3800, 0.4), roar: band('lowpass', 620, 0.5), breath: band('bandpass', 170, 2.5) };
+    }
+    const b = this.weatherBed, to = (g: GainNode, v: number) => g.gain.setTargetAtTime(v, c.currentTime, 0.5);
+    to(b.patter, indoors ? 0 : rain * 0.16); to(b.roar, rain * (indoors ? 0.22 : 0.5)); to(b.breath, haze * 0.9);
   }
 
   /** Looping ambient bed per region (wind, surf, spores, heartbeat). */

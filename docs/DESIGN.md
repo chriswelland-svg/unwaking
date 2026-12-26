@@ -187,7 +187,9 @@ Fights are simple to play. The build, the gear and the preparation decide them.
 - Time: 1 real second = 30 game seconds (one game day is 48 real minutes). Rest/Wait with **T**.
 - NPC schedules: day position and night position (home).
 - Respawn: wilderness creatures come back 3 game days after you kill them. Named enemies never return.
-- Weather (v1: clear, fog, ashfall-like *spore drift* in the Weald, dreamrot haze).
+- Weather: clear, rain, fog, ashfall-like *spore drift* in the Weald, dreamrot haze in the Heartwound. It turns every
+  four game hours at most, by region. Full fog cuts how far creatures notice you by 40%, rain by 20%. Haze drains
+  lucidity 35% faster where dreamrot already does, and is gone once the Sleeper wakes or its heart is cut out.
 
 ---
 
@@ -200,6 +202,8 @@ Fights are simple to play. The build, the gear and the preparation decide them.
 | **Tab / I** | inventory · **J** journal · **M** map · **K** character sheet · **P** spellbook |
 | **1–6** | quick keys: point at an item or spell in a list and press a number to set one |
 | **T** | rest/wait · **F5/F9** quicksave/quickload · **Esc** menu |
+
+Everything also works on a game controller; the layout is under Controls in the menu and in the README.
 
 ---
 

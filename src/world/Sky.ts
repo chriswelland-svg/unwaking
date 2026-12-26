@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { clamp } from '../engine/math';
 import { ENV, ENV_GLSL } from '../render/env';
+import type { WeatherLevels } from './Weather';
 
 const VERT = `
 varying vec3 vDir;
@@ -12,7 +13,7 @@ void main() {
 }`;
 const FRAG = `
 varying vec3 vDir;
-uniform vec3 uMoonDir; uniform vec3 uEmberDir; uniform float uNight; uniform float uCover;
+uniform vec3 uMoonDir; uniform vec3 uEmberDir; uniform float uNight; uniform float uCover; uniform float uVeil;
 ${ENV_GLSL}
 float clouds(vec2 p) {
   float a = texture2D(tNoise, p * 0.11 + uTime * 0.0009).r;
@@ -50,8 +51,11 @@ void main() {
     vec3 cl = shade + uSunCol * (0.05 + 0.17 * lit) + uSunCol * pow(s, 10.0) * 0.35 * (1.0 - cov * 0.6);
     c = mix(c, cl, cov * 0.92 * smoothstep(0.0, 0.16, d.y));
   }
+  c = mix(c, skyBase(d), uVeil); // fog hides the clouds, the sun and the moons
   gl_FragColor = vec4(c, 1.0);
 }`;
+
+const NO_WEATHER: WeatherLevels & { overcast: number } = { rain: 0, fog: 0, spores: 0, haze: 0, overcast: 0 };
 
 type Stop = [number, number];
 /** Colour ramp over sun height, blended in linear light. */
@@ -83,7 +87,7 @@ export class Sky {
   constructor() {
     this.mat = new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { ...ENV, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }, uEmberDir: { value: new THREE.Vector3(1, 0, 0) }, uNight: { value: 0 }, uCover: { value: 0.46 } },
+      uniforms: { ...ENV, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }, uEmberDir: { value: new THREE.Vector3(1, 0, 0) }, uNight: { value: 0 }, uCover: { value: 0.46 }, uVeil: { value: 0 } },
     });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(380, 32, 16), this.mat);
     dome.renderOrder = -10;
@@ -116,8 +120,9 @@ export class Sky {
    * @param hour 0..24
    * @param regionFog fog colour of the region at full daylight
    * @param dream 0..1 lucidity distortion
+   * @param weather how much of each kind hangs over the player
    */
-  update(hour: number, regionFog: number, camPos: THREE.Vector3, dream: number) {
+  update(hour: number, regionFog: number, camPos: THREE.Vector3, dream: number, weather = NO_WEATHER) {
     this.group.position.copy(camPos);
     const ang = ((hour - 6) / 24) * Math.PI * 2;  // 0 at 6:00 (sunrise)
     const sunDir = new THREE.Vector3(Math.cos(ang), Math.sin(ang), 0.42).normalize();
@@ -135,6 +140,14 @@ export class Sky {
     hor.lerp(region, Math.max(0.55 * day * (1 - dusk * 0.55), gloom * 0.8));
     top.lerp(region, gloom * 0.45);
     hor.multiplyScalar(1 - gloom * 0.15); top.multiplyScalar(1 - gloom * 0.2);
+    const { overcast } = weather;
+    if (overcast > 0) {
+      const grey = new THREE.Color().setScalar((hor.r + hor.g + hor.b) / 3), tint = new THREE.Color();
+      hor.lerp(grey, 0.45 * Math.max(weather.rain, weather.fog)); top.lerp(hor, 0.75 * overcast);
+      const light = 0.25 + 0.75 * day;
+      for (const [k, amount] of [[tint.setHex(0x9c8fb4), weather.spores * 0.35], [new THREE.Color(0x7a3040), weather.haze * 0.6]] as const) { k.multiplyScalar(light); hor.lerp(k, amount); top.lerp(k, amount); }
+      hor.multiplyScalar(1 - 0.30 * weather.rain); top.multiplyScalar(1 - 0.38 * weather.rain);
+    }
     this.fogColor.copy(hor);
 
     // the moon takes over as the key light once the sun is down
@@ -143,7 +156,7 @@ export class Sky {
     const key = night ? moonDir : sunDir;
     const fadeKey = clamp(Math.abs(y + 0.06) * 9, 0, 1);
     if (night) this.sun.color.setHex(0x8fa6e0); else ramp(this.sun.color, [[-0.06, 0xff6a30], [0.12, 0xffa560], [0.35, 0xffe2b8], [0.7, 0xfff3e0]], y);
-    this.sun.intensity = (night ? 0.55 : 1.4 + 2.6 * clamp(y * 2.4, 0, 1)) * fadeKey;
+    this.sun.intensity = (night ? 0.55 : 1.4 + 2.6 * clamp(y * 2.4, 0, 1)) * fadeKey * (1 - 0.8 * overcast);
     ENV.uSunDir.value.copy(sunDir);
     ENV.uSunCol.value.copy(this.sun.color).multiplyScalar(night ? 0 : this.sun.intensity * 0.42);
 
@@ -155,13 +168,15 @@ export class Sky {
 
     this.hemi.color.copy(top).lerp(hor, 0.45).multiplyScalar(1.6);
     this.hemi.groundColor.setHex(0x584a3c).lerp(region, 0.35).multiplyScalar(0.35 + 0.65 * day);
-    this.hemi.intensity = 1.35 + day * 0.4 + gloom * 1.4;
+    this.hemi.intensity = (1.35 + day * 0.4 + gloom * 1.4) * (1 + 0.35 * overcast);
     this.ambient.color.setHex(0x9aa4d8);
     this.ambient.intensity = 0.05 + (1 - day) * 0.12;
-    (this.stars.material as THREE.PointsMaterial).opacity = clamp(1 - day * 2.2, 0, 1);
+    (this.stars.material as THREE.PointsMaterial).opacity = clamp(1 - day * 2.2, 0, 1) * clamp(1 - overcast * 1.4, 0, 1);
     const u = this.mat.uniforms;
     (u.uMoonDir.value as THREE.Vector3).copy(moonDir);
     (u.uEmberDir.value as THREE.Vector3).set(-sunDir.z, 0.42 + 0.15 * Math.sin(ang * 0.5), sunDir.x).normalize();
+    u.uCover.value = 0.46 - 0.40 * overcast;
+    u.uVeil.value = Math.max(weather.fog * 0.92, weather.haze * 0.7);
     u.uNight.value = clamp(1 - day * 1.6, 0, 1);
     this.exposure = 0.95 + (1 - day) * 0.75;
     ENV.uDream.value = dream;

@@ -42,8 +42,8 @@ const QUALITY: Record<Quality, QualityLevel> = {
 /** Automatic quality steps down when frames stay slower than this (seconds). */
 const SLOW_FRAME = 1 / 34;
 
-export interface Settings { mouseSensitivity: number; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean; quality: Quality | 'auto' }
-const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 1, fov: 72, volume: 0.7, viewDistance: 1, showHints: true, quality: 'auto' };
+export interface Settings { mouseSensitivity: number; padSensitivity: number; vibration: boolean; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean; quality: Quality | 'auto' }
+const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, padSensitivity: 1, vibration: true, invertY: false, renderScale: 1, fov: 72, volume: 0.7, viewDistance: 1, showHints: true, quality: 'auto' };
 
 const TIME_SCALE = 30; // game seconds per real second
 /** Kills before a creature's weaknesses show under its health bar. */
@@ -109,6 +109,8 @@ export class Game {
     this.ui = new UI(this);
     this.trailer = new Trailer(this);
     this.applySettings();
+    // some browsers only let sound start from a key or a click, not from a controller
+    for (const e of ['keydown', 'pointerdown']) window.addEventListener(e, () => audio.wake());
     window.addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -116,7 +118,7 @@ export class Game {
   /** Heavy one-time world generation (terrain, props, buildings). */
   buildWorld() {
     this.world = new World();
-    this.scene.add(this.world.sky.group, this.world.sky.fill, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
+    this.scene.add(this.world.sky.group, this.world.sky.fill, this.world.weather.group, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
     this.applyQuality();
   }
 
@@ -178,8 +180,9 @@ export class Game {
     this.player.weaponDrawn = false;
     this.player.health = this.player.maxHealth; this.player.magicka = this.player.maxMagicka; this.player.stamina = this.player.maxStamina;
     this.quests.setStage('mq01_washed_ashore', 10);
-    this.ui.message('Press E to talk to the old woman. Tab opens your pack, J your journal.', 'hint');
-    this.ui.message('You have a perk to choose. Press K.', 'hint');
+    const pad = this.input.device === 'pad', open = this.input.keyName('inventory');
+    this.ui.message(`Press ${this.input.keyName('interact')} to talk to the old woman. ${pad ? `${open} opens your pack, and ${this.input.pad.label('lb')} and ${this.input.pad.label('rb')} turn from there to your journal and the rest.` : 'Tab opens your pack, J your journal.'}`, 'hint');
+    this.ui.message(`You have a perk to choose. ${pad ? 'Turn to Character.' : 'Press K.'}`, 'hint');
   }
 
   loadState(st: WorldState) {
@@ -199,6 +202,7 @@ export class Game {
     this.lastHour = Math.floor(this.state.time);
     this.lastPulseDay = Math.floor((this.state.time - 6) / 24);
     this.insideTriggers.clear();
+    this.world.weather.reset();
     this.enterCell(this.state.player.cell, [this.state.player.pos[0], this.state.player.pos[2]], this.state.player.yaw, true);
     this.running = true;
     this.ui.showHUD(true);
@@ -213,6 +217,7 @@ export class Game {
 
   quitToMenu() {
     this.running = false;
+    audio.setWeather(0, 0, false);
     this.input.unlock();
     this.ui.showHUD(false);
     this.ui.openMainMenu();
@@ -254,6 +259,7 @@ export class Game {
     this.world.sky.group.visible = !cell.interior;
     this.ui.showTarget(null);
     this.world.water.visible = !cell.interior;
+    this.world.weather.show(false); // until the next frame knows where we are
     audio.setAmbience(cell.interior ? cell.ambience : 'none');
     this.regionId = '';
     this.insideTriggers.clear();
@@ -326,16 +332,21 @@ export class Game {
 
   private frame(dt: number) {
     const input = this.input;
-    if (this.trailerActive) { input.endFrame(); return; } // the trailer drives rendering itself
+    input.playing = this.running && !this.ui.isPaused() && !this.trailerActive;
+    input.poll();
+    if (input.pad.anyPressed) audio.wake();
+    if (this.trailerActive) { if (input.pad.anyPressed) this.trailer.stop?.(); input.endFrame(); return; } // the trailer drives rendering itself
     if (this.running) {
       const paused = this.ui.isPaused();
-      const controls = !paused && input.locked;
+      const controls = !paused && input.engaged;
       if (!paused) this.update(dt, controls);
       else this.ui.updatePaused();
       this.ui.handleKeys(input);
+      this.ui.padNav.update(dt);
       this.render(dt);
     } else {
       this.ui.handleKeys(input);
+      this.ui.padNav.update(dt);
       this.renderMenuBackdrop(dt);
     }
     input.endFrame();
@@ -387,6 +398,8 @@ export class Game {
     this.draw(!this.player.dead);
   }
 
+  rumble(strong: number, weak: number, ms: number) { if (this.settings.vibration && this.input.device === 'pad') this.input.pad.rumble(strong, weak, ms); }
+
   /** Draw the current scene through the post-processing pipeline. */
   draw(hands: boolean, time = performance.now() / 1000) {
     const sky = this.world.sky;
@@ -394,6 +407,7 @@ export class Game {
     ENV.uFogRange.value.set(this.fog.near, this.fog.far);
     ENV.uFogCol.value.copy(this.fog.color);
     if (!this.currentCell?.interior) this.world.updateView(this.camera.position);
+    this.world.weather.animate(time, this.camera.position, sky.daylight);
     this.pipeline.exposure = sky.exposure;
     this.pipeline.aoFar = Math.min(70, this.fog.far * 0.45);
     this.pipeline.render(this.scene, this.camera, hands ? this.viewModel : null, ENV.uTime.value);
@@ -411,12 +425,30 @@ export class Game {
     const r = 260;
     this.camera.position.set(Math.cos(this.menuAngle) * r, 90, Math.sin(this.menuAngle) * r - 60);
     this.camera.lookAt(0, 20, -120);
+    this.world.weather.clear();
     this.world.sky.update(17.5, 0x9aa8b0, this.camera.position, 0);
     this.fog.color.copy(this.world.sky.fogColor); this.fog.near = 80; this.fog.far = 700;
     this.draw(false);
   }
 
-  private updateEnvironment(_dt: number) {
+  /** The weather where the player is, or outside the door of the room they are in. */
+  private updateWeather(dt: number) {
+    const w = this.world.weather, cell = this.currentCell, p = this.player;
+    const out = cell.interior ? this.world.outsideOf(cell.id)?.pos : [p.pos.x, p.pos.z];
+    if (this.trailerActive || !out) w.clear(); // the trailer is always shot in fair weather
+    else {
+      w.update(this.state.time, this.state.created, this.world.terrain.regionWeights(out[0], out[1]), this.state.vars);
+      w.show(!cell.interior);
+      const news = cell.interior ? null : w.news(dt, this.world.terrain.regionAt(out[0], out[1]).id);
+      if (news) this.ui.message(news.text, news.dream ? 'dream' : 'info');
+    }
+    // a dungeon is too deep to hear the rain
+    audio.setWeather(cell.interior && cell.ambience === 'crypt' ? 0 : w.rain, cell.interior ? 0 : w.haze, cell.interior);
+    return w;
+  }
+
+  private updateEnvironment(dt: number) {
+    const weather = this.updateWeather(dt);
     const cell = this.currentCell;
     const p = this.player;
     const lucid = this.state.player.lucidity;
@@ -433,12 +465,13 @@ export class Game {
       fogCol = (Math.round(acc[0]) << 16) | (Math.round(acc[1]) << 8) | Math.round(acc[2]);
       if (dream > 0) fogCol = lerpColor(fogCol, 0x502050, dream * 0.6);
       const hour = this.state.time % 24;
-      this.world.sky.update(hour, fogCol, this.camera.position, dream);
+      this.world.sky.update(hour, fogCol, this.camera.position, dream, weather);
       this.fog.color.copy(this.world.sky.fogColor);
       const vd = this.settings.viewDistance;
       const nightF = 0.55 + 0.45 * this.world.sky.daylight;
-      this.fog.near = near * vd * nightF;
-      this.fog.far = far * vd * (0.6 + 0.4 * this.world.sky.daylight) * (1 - dream * 0.4);
+      const thin = 1 - Math.max(weather.fog * 0.78, weather.haze * 0.5, weather.rain * 0.4, weather.spores * 0.3); // how far weather lets you see
+      this.fog.near = near * vd * nightF * thin;
+      this.fog.far = far * vd * (0.6 + 0.4 * this.world.sky.daylight) * (1 - dream * 0.4) * thin;
       this.camera.far = 1200;
       this.renderer.setClearColor(this.fog.color);
       this.world.sky.ambient.intensity += nightEye / 100;
@@ -471,6 +504,7 @@ export class Game {
     const strength = this.state.vars.pulse_strength ?? 0;
     audio.play('pulse', Math.min(1.5, 1 + strength * 0.1));
     this.player.shake = Math.min(3, 1 + strength * 0.35);
+    this.rumble(0.6 + strength * 0.1, 0.1, 350);
     if (!this.currentCell.interior) this.ui.message('The Pulse rolls up through the ground. Somewhere below, the Sleeper\'s heart beats once.', 'dream');
     this.state.stats.daysSurvived++;
     this.quests.fire('pulse');
@@ -574,8 +608,8 @@ export class Game {
       case 'item': {
         const data = it.data as { item: string; count: number; owner?: string; placed?: boolean; dropped?: boolean };
         if (data.owner && !this.mayTake(data.owner)) {
-          if (!this.ui.confirmTheft) { this.ui.message(`This belongs to ${this.ownerName(data.owner)}. Press E again to steal it.`, 'crime'); this.ui.confirmTheft = it.id; return; }
-          if (this.ui.confirmTheft !== it.id) { this.ui.confirmTheft = it.id; this.ui.message(`This belongs to ${this.ownerName(data.owner)}. Press E again to steal it.`, 'crime'); return; }
+          if (!this.ui.confirmTheft) { this.ui.message(`This belongs to ${this.ownerName(data.owner)}. Press ${this.input.keyName('interact')} again to steal it.`, 'crime'); this.ui.confirmTheft = it.id; return; }
+          if (this.ui.confirmTheft !== it.id) { this.ui.confirmTheft = it.id; this.ui.message(`This belongs to ${this.ownerName(data.owner)}. Press ${this.input.keyName('interact')} again to steal it.`, 'crime'); return; }
           this.ui.confirmTheft = null;
           this.theft(data.owner, (itemDef(data.item, this.state)?.value ?? 1) * data.count);
         }

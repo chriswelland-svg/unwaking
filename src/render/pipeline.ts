@@ -60,7 +60,7 @@ void main() {
 const GRADE_FS = /* glsl */ `
 varying vec2 vUv; ${DEPTH}
 uniform sampler2D tMap; uniform sampler2D tAO; uniform sampler2D tBloom; uniform vec2 uAoPx;
-uniform float uExposure; uniform float uTime; uniform float uDream; uniform float uBloom; uniform float uLine; uniform float uInterior; uniform sampler2D tNoise;
+uniform float uExposure; uniform float uTime; uniform float uDream; uniform float uBloom; uniform float uLine; uniform float uInterior; uniform sampler2D tNoise; uniform vec2 uFogRange; uniform float uMist;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 vec3 filmic(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -89,6 +89,8 @@ void main() {
     float e = abs(dl + dr + du + dd - 4.0 * d0) * nd * nd / 0.08 / max(nd, 0.5);
     float far = smoothstep(18.0, 150.0, nd);
     line = smoothstep(0.05, 0.15, e) * mix(1.0, 0.45, far);
+    // in thick weather the pen lifts: outlines fade into bare paper with whatever they were drawn around
+    if (uMist > 0.0) line *= mix(1.0, exp(-pow(max(nd - uFogRange.x * 0.4, 0.0) / uFogRange.y * 1.35, 1.6)), min(uMist * 1.5, 1.0));
   }
   c = filmic(c * 1.08);
   float l = lum(c);
@@ -150,7 +152,7 @@ export class Pipeline {
     this.mUp = mk(UP_FS, { tMap: { value: null }, uPx: { value: new THREE.Vector2() } }, { blending: THREE.AdditiveBlending, transparent: true });
     this.mGrade = mk(GRADE_FS, {
       ...depth(), tMap: { value: null }, tAO: { value: null }, tBloom: { value: null }, uAoPx: { value: new THREE.Vector2() },
-      uExposure: { value: 1 }, uTime: { value: 0 }, uDream: { value: 0 }, uBloom: { value: 0.1 }, uLine: { value: 1 }, tNoise: ENV.tNoise, uInterior: ENV.uInterior,
+      uExposure: { value: 1 }, uTime: { value: 0 }, uDream: { value: 0 }, uBloom: { value: 0.1 }, uLine: { value: 1 }, tNoise: ENV.tNoise, uInterior: ENV.uInterior, uFogRange: ENV.uFogRange, uMist: ENV.uMist,
     });
   }
 

@@ -26,7 +26,9 @@ This produces a static build in `dist/` that you can host anywhere or wrap with 
 
 - **World:** a procedurally shaped, hand-placed island of about 1 km² with 5 regions (Brinewick Strand, Redsalt Pans,
   Mycelweald, Ribspine, Heartwound), 7 locations, roads and signposts, a lighthouse, a shipwreck,
-  a city inside a giant ribcage, day/night, fog per region, and the daily **Pulse**.
+  a city inside a giant ribcage, day/night, and the daily **Pulse**.
+- **Weather:** rain, fog, spore drift in the Mycelweald and dreamrot haze in the Heartwound, each region with its own
+  climate. Fog and rain hide you from enemies as well as them from you, and haze wears lucidity down faster.
 - **Interiors:** 14 rooms (homes, tavern, inn, chapel, forge, spell shop, tents, offices) and a
   procedurally generated dungeon (the Ossuary of the First Rib) with a boss.
 - **Character:** 4 peoples, 6 callings, 6 omens, 8 attributes, 18 use-based skills, Morrowind-style levelling.
@@ -85,6 +87,12 @@ WASD move · Mouse look · Shift sprint · Caps Lock walk/run · Space jump · C
 LMB attack (hold to charge) · RMB block · F draw/sheathe · R cast · E interact
 1–6 quick keys · Tab/I pack · J journal · M map · K character · P spells · T rest · Esc menu
 
+**Controller** (plug it in and press a button; prompts follow whatever you touched last, shown here with Xbox names):
+left stick move · right stick look · click left stick sprint · Y jump · B sneak · A interact
+RT attack (hold to charge) · LT block · X draw/sheathe · RB cast · D-pad quick slots 1–4, LB + ↑/→ for 5 and 6
+View pack, then LB/RB for journal, map, character and spells · Menu pause, rest and save
+Every menu works on the controller, names included. Look speed and vibration are in Settings.
+
 ## Docs
 
 - `docs/RESEARCH.md`: the genre survey and what we take from each game
@@ -96,4 +104,5 @@ LMB attack (hold to charge) · RMB block · F draw/sheathe · R cast · E intera
 
 `window.game` is exposed in the browser console, for example:
 `game.quests.setStage('mq03_dreamless', 10)`, `game.player.addItem('gold', 500)`,
-`game.teleport('exterior', [0, -330], 0)` (Ribhold).
+`game.teleport('exterior', [0, -330], 0)` (Ribhold),
+`game.world.weather.force = 'rain'` (or `'fog'`, `'spores'`, `'haze'`, `'clear'`; `null` lets it change again).

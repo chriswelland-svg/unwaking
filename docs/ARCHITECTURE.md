@@ -8,7 +8,8 @@ src/
   main.ts                 boot: build world → main menu → loop
   engine/
     math.ts               seeded RNG, simplex noise, helpers
-    Input.ts              keyboard/mouse, pointer lock, per-frame edges, key bindings
+    Input.ts              keyboard/mouse/controller, pointer lock, per-frame edges, bindings, device in use
+    Gamepad.ts            one controller: dead zones, triggers, button names, rumble
     Audio.ts              WebAudio synthesised SFX + regional ambience beds
   world/
     Terrain.ts            heightfield (regions, crater, island mask, settlements, roads), mesh, map render
@@ -18,6 +19,7 @@ src/
     Models.ts             props, buildings, rooms, furniture, containers (re-exports Mesh and Bodies)
     Collision.ts          2.5D circles/oriented boxes/platforms with a spatial hash; line-of-sight
     Sky.ts                sky dome shader, sun/moons/stars, day–night lighting
+    Weather.ts            what the weather is, and the rain, splashes, spores and embers that draw it
     World.ts              Cells: the exterior island + lazily built interiors + procedural dungeons;
                           interactables (doors, containers, items, harvestables, beds, signposts); spawns
   render/
@@ -43,6 +45,7 @@ src/
   ui/
     UI.ts                 HUD, compass, messages, screen stack (open screen = paused), fades
     DialogueUI.ts         conversation window
+    PadNav.ts             menus on a controller: moves a selection over whatever is clickable
     Screens.ts            all other screens (creation, pack, journal, map, spells, barter, …)
     style.css             the look
   data/                   ALL content (see CONTENT_GUIDE.md)
@@ -67,6 +70,11 @@ src/
   from depth, hatches the shadows and lays the picture on paper. Pen width follows screen height, so the
   drawing looks the same at any resolution. `style.css` uses the same paper, ink and rubric red.
 - **Fog is sky.** Distant land fades to the sky colour behind it, using the same function as the dome.
+- **Weather is worked out, not stored.** It is a function of the save's creation time, the region and the hour, in
+  four-hour spells, so saves need nothing new and sleeping through a storm works. Fog lifts the pen: outlines fade
+  with distance (`uMist`), leaving bare paper. The trailer and the menu backdrop always have clear weather.
+- **One input layer.** Game code asks `Input` for actions; whether a key, a mouse button or a controller answered does
+  not matter. `input.engaged` (mouse captured, or controller in use) decides whether the player has control.
 - **Hands** draw into the nearest 4% of the depth range, so they never clip and world depth stays intact.
 - **Fill light** lives in `Sky.fill`, outside `Sky.group`, because interiors hide the dome.
 
@@ -91,6 +99,7 @@ generation to a worker.
 | New enemy move or body resistance | `data/bodies.ts`, or `attacks` / `resist` on one creature |
 | New perk | an entry in `data/perks.ts` + a `player.has('id')` check where it applies |
 | New magic effect | `EffectId` + `EFFECTS` entry + handling in `Combatant`/`Player`/`Actor` hooks |
-| New screen | function in `ui/Screens.ts`, open it with `ui.push(...)` |
+| New screen | function in `ui/Screens.ts`, open it with `ui.push(...)`; controllers can use it as long as things are `.btn`, `.row` or form fields |
+| New weather or climate | `ODDS` and the messages in `world/Weather.ts` |
 | Real art | replace builders in `Models.ts` and `Bodies.ts` with GLTF loads; gameplay code is unaffected |
 | Desktop build | wrap `dist/` with Electron or Tauri; saves move from localStorage to files |
