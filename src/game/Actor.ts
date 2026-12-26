@@ -3,7 +3,8 @@
  * ranged casting, fleeing, schedules, death and loot.
  */
 import * as THREE from 'three';
-import type { AttributeId, CreatureDef, EffectId, NpcDef, SkillId, SpawnPoint } from '../data/types';
+import type { AttackDef, AttributeId, CreatureDef, EffectId, NpcDef, ResistKey, SkillId, SpawnPoint } from '../data/types';
+import { BODIES } from '../data/bodies';
 import { CREATURE_BY_ID } from '../data/creatures';
 import { ITEM_BY_ID } from '../data/items';
 import { SPELL_BY_ID } from '../data/magic';
@@ -15,7 +16,13 @@ import { audio } from '../engine/Audio';
 import type { InvEntry } from './State';
 import { invAdd } from './State';
 
-type AIState = 'idle' | 'wander' | 'chase' | 'windup' | 'recover' | 'flee' | 'talk' | 'cast';
+type AIState = 'idle' | 'wander' | 'chase' | 'windup' | 'strike' | 'recover' | 'stagger' | 'flee' | 'talk' | 'cast';
+
+/** At most this many enemies press the player in melee at once; the rest circle. */
+const MAX_ATTACKERS = 3;
+const STRIKE_TIME = 0.22;
+const STAGGER_TIME = 0.9;
+const LOSE_TRACK = 6; // seconds out of sight before a hunter gives up
 
 export class Actor extends Combatant {
   readonly isPlayer = false;
@@ -36,6 +43,18 @@ export class Actor extends Combatant {
   wanderRadius = 0;
   private wanderTarget: THREE.Vector3 | null = null;
   attackCooldown = 0;
+  /** The move being wound up or carried out. */
+  attack: AttackDef | null = null;
+  private struck = false;
+  private fled = false; // nerve breaks once, then it fights to the end
+  private followed = false;
+  /** 0-1: how sure this one is that somebody is there. */
+  awareness = 0;
+  private unseen = 0;
+  private poise: number;
+  private poiseMax: number;
+  private poiseRest = 0;
+  private circleDir = Math.random() < 0.5 ? -1 : 1;
   rangedCooldown = 0;
   private anim = 0;
   private speedNow = 0;
@@ -97,6 +116,7 @@ export class Actor extends Combatant {
       if (c.model === 'golem') this.radius = 1.0;
       if (c.aggression === 'hostile') this.hostile = true;
     }
+    this.poise = this.poiseMax = this.creature?.poise ?? 12 + this.level * 3 + (this.creature?.model === 'golem' ? 45 : 0);
     this.health = this.maxHealthBase;
     this.magicka = this.maxMagickaBase = 100;
     this.stamina = this.maxStaminaBase = 100;
@@ -114,7 +134,52 @@ export class Actor extends Combatant {
     for (const id of this.npc?.equipment ?? []) { const d = ITEM_BY_ID[id]; if (d?.armor) ar += d.armor.rating; if (d?.shield) ar += d.shield.rating * 0.5; }
     return ar;
   }
-  override resist(kind: DamageKind) { return (this.creature?.resist as Record<string, number> | undefined)?.[kind] ?? 0; }
+  get body() { return BODIES[this.creature?.model ?? 'humanoid']; }
+  override resist(kind: ResistKey | DamageKind) { return (this.creature?.resist?.[kind as ResistKey] ?? 0) + (this.body.resist[kind as ResistKey] ?? 0); }
+  attackRating(_s: SkillId) { return 25 + this.level * 4; }
+  evasion() { return this.level * 2 + this.body.nimble - (this.chill > 0 ? 10 : 0) - (this.state === 'stagger' ? 40 : 0); }
+
+  /** Wear down balance. At zero the actor staggers, and is a little harder to stagger again. */
+  takePoise(n: number) {
+    if (this.dead || this.phantom) return;
+    this.poise -= n;
+    this.poiseRest = 4;
+    if (this.poise > 0) return;
+    this.poiseMax *= 1.3;
+    this.poise = this.poiseMax;
+    if (this.state === 'talk' || this.knockedOut > 0) return;
+    this.attack = null;
+    this.setState('stagger');
+  }
+
+  /** Shove without walking through walls. */
+  push(x: number, z: number, dist: number) {
+    if (this.creature?.model === 'golem') return;
+    const l = Math.hypot(x, z) || 1;
+    this.move((x / l) * dist, (z / l) * dist);
+  }
+
+  protected override onElement(kind: DamageKind, mag: number, caster: Combatant | null) {
+    super.onElement(kind, mag, caster);
+    if (kind === 'shock') this.takePoise(mag * (caster?.isPlayer && G.player.has('deepBurn') ? 1.2 : 0.8) * (1 - this.resist('shock')));
+  }
+
+  /** Choose a move that can reach a target `d` metres away. */
+  private pickAttack(d: number): AttackDef | null {
+    const range = this.attackRange();
+    const can = (this.creature?.attacks ?? this.body.attacks).filter((a) => d >= (a.min ?? 0) && d <= range + (a.reach ?? 0) + (a.lunge ?? 0) * 0.8 + 0.2);
+    let r = Math.random() * can.reduce((s, a) => s + a.weight, 0);
+    for (const a of can) { r -= a.weight; if (r <= 0) return a; }
+    return can[0] ?? null;
+  }
+
+  /** Is there room at the front of the crowd? */
+  private mayPress(t: Combatant): boolean {
+    if (!t.isPlayer) return true;
+    let n = 0;
+    for (const a of G.actors.active) if (a !== this && !a.dead && a.target === t && (a.state === 'windup' || a.state === 'strike')) n++;
+    return n < MAX_ATTACKERS;
+  }
 
   place(x: number, z: number, yaw = 0) {
     const cell = G.world.getCell(this.cell);
@@ -223,11 +288,13 @@ export class Actor extends Combatant {
     else if (this.hrig && this.hrig.body.rotation.x < -0.5) this.hrig.body.rotation.x = 0;
     // regenerate a little
     this.stamina = Math.min(this.maxStamina, this.stamina + dt * 10);
+    if (this.poiseRest > 0) this.poiseRest -= dt; else this.poise = Math.min(this.poiseMax, this.poise + this.poiseMax * dt / 3);
 
     const player = G.player;
     let desired: THREE.Vector3 | null = null;
     let speed = 0;
-    const baseSpeed = this.creature ? this.creature.moveSpeed : 3.6 * (1 + this.effectMag('speed') / 100);
+    let faceTarget = false;
+    const baseSpeed = (this.creature ? this.creature.moveSpeed : 3.6 * (1 + this.effectMag('speed') / 100)) * (this.chill > 0 ? 0.6 : 1);
     const walk = this.creature ? baseSpeed * 0.4 : 1.4;
 
     // target acquisition
@@ -243,11 +310,18 @@ export class Actor extends Combatant {
     } else if (this.hostile && !player.dead && player.cellId === this.cell) {
       const d = this.pos.distanceTo(player.pos);
       const range = this.detectRange * player.stealthFactor(this);
-      if (!this.target && (d < range || (this.alerted > 0 && d < this.detectRange * 2))) {
+      this.notice(dt, d, range);
+      if (!this.target && (this.awareness >= 1 || (this.alerted > 0 && d < this.detectRange * 2))) {
         this.target = player;
-        if (this.state === 'idle' || this.state === 'wander') { this.setState('chase'); if (this.creature && this.barkCooldown <= 0) { audio.play('creature', 0.5, 1 + Math.random() * 0.4 - (this.creature.scale ?? 1) * 0.3); this.barkCooldown = 6; } }
+        if (this.state === 'idle' || this.state === 'wander') { this.setState('chase'); this.callPack(); if (this.creature && this.barkCooldown <= 0) { audio.play('creature', 0.5, 1 + Math.random() * 0.4 - (this.creature.scale ?? 1) * 0.3); this.barkCooldown = 6; } }
       }
-      if (this.target === player && d > this.detectRange * 3.5 && this.state === 'chase') { this.target = null; this.setState('wander'); this.wanderTarget = this.home.clone(); }
+      if (this.target === player && this.state === 'chase') {
+        // slipping out of sight works, if you stay out of it
+        const hidden = d > 5 && d > range && (player.sneaking || player.hasEffect('dreamwalk') || !this.hasLineTo(player));
+        this.unseen = hidden ? this.unseen + dt : 0;
+        const far = d > this.detectRange * 3.5;
+        if (far || this.unseen > LOSE_TRACK) { this.target = null; this.awareness = 0; this.unseen = 0; this.alerted = 0; this.setState('wander'); this.wanderTarget = far ? this.home.clone() : player.pos.clone(); }
+      }
     }
     if (this.guard && !this.target && this.calmTimer <= 0) {
       const threat = G.actors.hostileNear(this.pos, 22);
@@ -297,13 +371,22 @@ export class Actor extends Combatant {
       case 'chase': {
         if (!t) { this.setState('idle'); break; }
         const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-        if (this.creature?.flees && this.health / this.maxHealth < this.creature.flees) { this.setState('flee'); break; }
+        if (!this.fled && this.creature?.flees && this.health / this.maxHealth < this.creature.flees) { this.fled = true; this.setState('flee'); break; }
         const ranged = this.creature?.ranged;
         if (ranged && this.rangedCooldown <= 0 && d > this.attackRange() * 1.6 && d < ranged.range && this.hasLineTo(t)) { this.setState('cast'); break; }
-        if (d <= this.attackRange() + t.radius * 0.5) {
-          if (this.attackCooldown <= 0) { this.setState('windup'); break; }
-          this.faceToward(t.pos, dt * 8);
-        } else { desired = t.pos; speed = baseSpeed; }
+        const reach = this.attackRange() + t.radius * 0.5;
+        const move = this.attackCooldown <= 0 && Math.abs(t.pos.y - this.pos.y) < 2.5 && this.mayPress(t) ? this.pickAttack(d) : null;
+        if (move && (d <= reach || this.hasLineTo(t))) { this.attack = move; this.followed = false; this.setState('windup'); break; }
+        if (ranged && this.maxHealthBase < 150 && d < ranged.range * 0.3 && d > reach && this.attackCooldown > 0) {
+          // archers and casters give ground
+          desired = this.pos.clone().multiplyScalar(2).sub(t.pos); speed = baseSpeed * 0.7; faceTarget = true;
+        } else if (d > reach + (this.attackCooldown > 0 ? 1 : 0)) { desired = t.pos; speed = baseSpeed; }
+        else if (this.attackCooldown > 0.25 && !this.ally && this.creature?.model !== 'golem') {
+          // circle while waiting for an opening
+          const dx = (t.pos.x - this.pos.x) / (d || 1), dz = (t.pos.z - this.pos.z) / (d || 1), out = d < reach * 0.8 ? -0.6 : 0;
+          desired = new THREE.Vector3(this.pos.x - dz * this.circleDir + dx * out, 0, this.pos.z + dx * this.circleDir + dz * out);
+          speed = baseSpeed * 0.35; faceTarget = true;
+        } else this.faceToward(t.pos, dt * 8);
         break;
       }
       case 'cast': {
@@ -313,6 +396,7 @@ export class Actor extends Combatant {
           const r = this.creature!.ranged!;
           const from = this.pos.clone().setY(this.pos.y + this.height * 0.75 + (this.crig?.hover ?? 0));
           const to = t.pos.clone().setY(t.pos.y + t.height * 0.6);
+          if (t.isPlayer) { const lead = from.distanceTo(to) / (r.spell === 'arrow' ? 30 : 22) * 0.6; to.x += player.vel.x * lead; to.z += player.vel.z * lead; }
           if (r.spell === 'arrow') G.combat.fireArrow(this, from, to.sub(from).normalize(), this.meleeDamage(), 30);
           else G.combat.castProjectile(this, SPELL_BY_ID[r.spell], from, to.sub(from).normalize());
           this.rangedCooldown = r.cooldown * randRange(0.8, 1.3);
@@ -321,28 +405,50 @@ export class Actor extends Combatant {
         break;
       }
       case 'windup': {
-        if (!t) { this.setState('idle'); break; }
-        this.faceToward(t.pos, dt * 5);
-        const windup = this.creature?.windup ?? 0.55;
-        if (this.stateTime >= windup) {
-          const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-          const facing = this.facingDot(t.pos);
-          if (d <= this.attackRange() + t.radius + 0.3 && facing > 0.4) G.combat.actorMelee(this, t, this.meleeDamage());
-          else audio.play('swing', 0.4, 0.8);
+        const atk = this.attack;
+        if (!t || !atk) { this.setState('idle'); break; }
+        this.faceToward(t.pos, dt * 6);
+        const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
+        // keep pressing forward, so that stepping back is not a defence by itself
+        if (d > this.attackRange() * 0.8 && !atk.lunge) { desired = t.pos; speed = baseSpeed * 0.7; }
+        if (this.stateTime >= this.windupTime()) { this.struck = false; this.setState('strike'); audio.play('swing', 0.35, 0.8); }
+        break;
+      }
+      case 'strike': {
+        const atk = this.attack;
+        if (!t || !atk) { this.setState('idle'); break; }
+        const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
+        if (atk.lunge && d > this.radius + t.radius + 0.2) {
+          this.speedNow = atk.lunge / STRIKE_TIME;
+          this.move(-Math.sin(this.yaw) * this.speedNow * dt, -Math.cos(this.yaw) * this.speedNow * dt);
+        }
+        const near = d <= this.attackRange() + (atk.reach ?? 0) + t.radius && Math.abs(t.pos.y - this.pos.y) < 2.5;
+        if (!this.struck && near && (atk.aoe || this.facingDot(t.pos) > (atk.arc ?? 0.4))) {
+          this.struck = true;
+          G.combat.actorMelee(this, t, this.meleeDamage() * atk.damage);
+          if (atk.aoe) G.particles.burst(this.pos.clone().setY(this.pos.y + 0.2), 0xb0a090, 14, 4, 0.6);
+        }
+        if (this.stateTime >= STRIKE_TIME) {
+          if (!this.followed && atk.follow && Math.random() < atk.follow) { this.followed = true; this.setState('windup'); this.stateTime = this.windupTime() * 0.4; break; }
           this.attackCooldown = (this.creature?.cooldown ?? 1.4) * randRange(0.85, 1.25);
+          if (Math.random() < 0.4) this.circleDir *= -1;
           this.setState('recover');
         }
         break;
       }
       case 'recover': {
-        if (this.stateTime > 0.45) this.setState('chase');
+        if (this.stateTime > (this.attack?.recover ?? 0.45)) this.setState('chase');
+        break;
+      }
+      case 'stagger': {
+        if (this.stateTime > STAGGER_TIME) { this.attackCooldown = Math.max(this.attackCooldown, 0.3); this.setState(this.target ? 'chase' : 'idle'); }
         break;
       }
       case 'flee': {
         if (!t) { this.setState('idle'); break; }
         const away = this.pos.clone().multiplyScalar(2).sub(t.pos);
-        desired = away; speed = baseSpeed * 1.1;
-        if (this.stateTime > 6) { this.setState('chase'); }
+        desired = away; speed = baseSpeed * 0.95;
+        if (this.stateTime > 4) { this.setState('chase'); }
         break;
       }
     }
@@ -358,7 +464,7 @@ export class Actor extends Combatant {
         dx = dx * 0.3 + sx; dz = dz * 0.3 + sz;
         const l2 = Math.hypot(dx, dz); dx /= l2; dz /= l2;
       }
-      const targetYaw = Math.atan2(-dx, -dz);
+      const targetYaw = faceTarget && t ? Math.atan2(-(t.pos.x - this.pos.x), -(t.pos.z - this.pos.z)) : Math.atan2(-dx, -dz);
       this.yaw += wrapAngle(targetYaw - this.yaw) * Math.min(1, dt * 8);
       this.speedNow = speed;
       this.move(dx * speed * dt, dz * speed * dt);
@@ -366,7 +472,7 @@ export class Actor extends Combatant {
       const moved = Math.hypot(this.pos.x - this.lastPos.x, this.pos.z - this.lastPos.z);
       if (moved < speed * dt * 0.3) { this.stuck += dt; if (this.stuck > 0.6) { this.sidestep = 0.9; this.sidestepDir = Math.random() < 0.5 ? -1 : 1; this.stuck = 0; } }
       else this.stuck = Math.max(0, this.stuck - dt);
-    } else this.speedNow = 0;
+    } else if (this.state !== 'strike') this.speedNow = 0;
     this.lastPos.copy(this.pos);
     // gravity / ground
     const cell = G.world.getCell(this.cell);
@@ -375,6 +481,21 @@ export class Actor extends Combatant {
     else { this.pos.y = ground; this.vy = 0; }
     this.animate(dt, this.speedNow);
     this.syncModel();
+  }
+
+  private windupTime() { return (this.creature?.windup ?? 0.55) * (this.attack?.windup ?? 1) * (this.chill > 0 ? 1.3 : 1); }
+
+  /** Awareness builds while the player is in sight and range, faster up close, and fades otherwise. */
+  private notice(dt: number, d: number, range: number) {
+    if (this.target) { this.awareness = 1; return; }
+    const sees = d < range && (d < 4 || this.hasLineTo(G.player));
+    this.awareness = clamp(this.awareness + (sees ? dt * (0.8 + 4 * (1 - d / range)) : -dt * 0.3), 0, 1);
+  }
+
+  /** Its own kind nearby come too. */
+  private callPack() {
+    if (!this.creature || this.phantom) return;
+    for (const a of G.actors.active) if (a !== this && !a.dead && a.creature === this.creature && !a.target && a.pos.distanceTo(this.pos) < 12) a.alerted = 5;
   }
 
   private move(dx: number, dz: number) {
@@ -415,11 +536,13 @@ export class Actor extends Combatant {
   private animate(dt: number, speed: number) {
     this.anim += dt * (2 + speed * 2.2);
     const swing = Math.sin(this.anim) * clamp(speed / 3, 0, 1);
-    const wind = this.state === 'windup' ? clamp(this.stateTime / (this.creature?.windup ?? 0.55), 0, 1) : 0;
-    const strike = this.state === 'recover' ? clamp(1 - this.stateTime / 0.3, 0, 1) : 0;
+    const wind = this.state === 'windup' ? clamp(this.stateTime / this.windupTime(), 0, 1) : 0;
+    const strike = this.state === 'strike' ? 1 : this.state === 'recover' ? clamp(1 - this.stateTime / 0.3, 0, 1) : 0;
     const cast = this.state === 'cast' ? clamp(this.stateTime / 0.55, 0, 1) : 0;
+    const reel = this.state === 'stagger' ? Math.sin(clamp(this.stateTime / STAGGER_TIME, 0, 1) * Math.PI) : 0;
     const h = this.hrig ?? this.crig?.humanoid;
     if (h) {
+      h.body.rotation.x = -reel * 0.35;
       h.leftLeg.rotation.x = swing * 0.7; h.rightLeg.rotation.x = -swing * 0.7;
       h.leftArm.rotation.x = -swing * 0.5 - cast * 1.4;
       h.rightArm.rotation.x = swing * 0.5 - wind * 2.6 + strike * 1.2 - cast * 0.6;
@@ -434,7 +557,7 @@ export class Actor extends Combatant {
     r.wings.forEach((w, i) => { w.rotation.z = Math.sin(this.anim * 3 + (i ? Math.PI : 0)) * 0.7 * (i ? 1 : -1); });
     if (r.hover > 0) r.body.position.y = Math.sin(this.anim * 0.8) * 0.15;
     if (r.head) r.head.rotation.x = -wind * 0.4 + strike * 0.3;
-    r.body.rotation.x = -wind * 0.15 + strike * 0.2;
+    r.body.rotation.x = -wind * 0.15 + strike * 0.2 - reel * 0.4;
   }
 
   protected override onInstant(id: EffectId, mag: number, caster: Combatant | null) {

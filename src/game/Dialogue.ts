@@ -143,6 +143,7 @@ export class DialogueSystem {
       case 'taunt': delta = ok ? -8 : -2; text = ok ? 'Their face darkens with fury.' : 'They ignore your jab.'; if (ok && this.disposition(a) - 8 < 15 && a.npc?.aggression !== 'passive' && !a.essential && Math.random() < 0.5) { this.changeDisposition(a, delta); return [true, 'That was one insult too many.']; } break;
       case 'bribe': delta = ok ? Math.round(amount / (4 + a.level * 0.5)) + 2 : 0; text = ok ? 'The coin disappears with a nod.' : 'They pocket the coin and look unimpressed.'; break;
     }
+    if (!ok && kind !== 'taunt' && p.has('silverTongue')) delta = 0;
     this.changeDisposition(a, delta);
     return [ok, text];
   }
@@ -152,6 +153,6 @@ export class DialogueSystem {
     const p = G.player;
     return clamp(1.35 - p.skill('mercantile') / 250 - (this.disposition(a) - 50) / 250 - (p.attr('personality') - 40) / 500, 0.85, 1.8);
   }
-  buyPrice(a: Actor, value: number) { return Math.max(1, Math.round(value * this.priceMod(a))); }
-  sellPrice(a: Actor, value: number) { return Math.max(0, Math.floor(value * clamp(0.55 + G.player.skill('mercantile') / 300 + (this.disposition(a) - 50) / 300, 0.3, 0.9))); }
+  buyPrice(a: Actor, value: number) { return Math.max(1, Math.round(value * this.priceMod(a) * (G.player.has('hagglersEar') ? 0.95 : 1))); }
+  sellPrice(a: Actor, value: number) { return Math.max(0, Math.floor(value * clamp(0.55 + G.player.skill('mercantile') / 300 + (this.disposition(a) - 50) / 300, 0.3, 0.9) * (G.player.has('fencesNod') ? 1.1 : 1))); }
 }

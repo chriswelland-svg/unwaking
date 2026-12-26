@@ -150,7 +150,7 @@ small { opacity: 0.7; }
 .portrait { text-align: center; margin-bottom: 6px; } .pname { font-size: 20px; color: var(--gold); } .psub { font-size: 13px; opacity: 0.7; }
 
 /* stats */
-.stats { display: grid; grid-template-columns: 260px 300px 300px; gap: 22px; }
+.stats-grid { display: grid; grid-template-columns: 240px 240px 240px 260px; gap: 20px; }
 .skill-row { display: grid; grid-template-columns: 1fr 34px 90px; gap: 8px; align-items: center; font-size: 14px; padding: 2px 0; }
 .skill-row b { color: #fff2d0; font-weight: normal; text-align: right; }
 .skill-row .bar { height: 6px; }
@@ -241,3 +241,17 @@ select { font-family: var(--serif); background: rgba(0, 0, 0, 0.4); border: 1px 
 .credits p { font-size: 17px; line-height: 1.6; margin: 0; max-width: 620px; }
 .credits-stats { width: 360px; margin-top: 8px; text-align: left; }
 .credits-made { font-size: 12px; opacity: 0.5; font-style: italic; }
+
+/* ── fight feedback, quick keys, perks ── */
+.hotbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; }
+.hot { position: relative; width: 34px; height: 34px; display: grid; place-items: center; font-size: 17px; background: rgba(0, 0, 0, 0.5); border: 1px solid var(--line); }
+.hot i { position: absolute; left: 3px; top: 1px; font-size: 9px; font-style: normal; opacity: 0.7; } .hot small { position: absolute; right: 3px; bottom: 1px; font-size: 9px; }
+.hot.on { border-color: var(--gold); } .hot.gone { opacity: 0.4; }
+.target-lore { font-size: 11px; margin-top: 3px; opacity: 0.85; text-shadow: 0 0 3px #000; }
+.st-coat { color: #a8e088; }
+.hit-num { position: absolute; left: 50%; top: 44%; margin-left: 26px; font-size: 14px; text-shadow: 0 0 3px #000, 0 0 3px #000; animation: hitnum 0.8s ease-out forwards; }
+.hit-num.glance { opacity: 0.7; font-size: 12px; } .hit-num.crit { color: var(--gold); font-size: 17px; }
+@keyframes hitnum { to { transform: translateY(-30px); opacity: 0; } }
+.stats-col.perks { max-height: 62vh; overflow-y: auto; }
+.perk { padding: 5px 6px; margin-bottom: 4px; border: 1px solid var(--line); } .perk small { margin-left: 6px; opacity: 0.7; } .perk p { margin: 2px 0 0; font-size: 12px; }
+.perk.own { border-color: var(--gold); } .perk.dim { opacity: 0.5; }

@@ -3,9 +3,18 @@
  */
 import * as THREE from 'three';
 import type { AttributeId, EffectId, EffectInstance, SkillId } from '../data/types';
+import type { PhysicalType, ResistKey } from '../data/types';
 import { EFFECT_BY_ID } from '../data/magic';
+import { G } from './ctx';
 
 export type DamageKind = 'physical' | 'fire' | 'frost' | 'shock' | 'poison' | 'stamina' | 'lucidity';
+
+export interface HitOptions {
+  ignoreArmor?: boolean;
+  armorScale?: number;     // share of the armour that counts
+  type?: PhysicalType;
+  resistScale?: number;    // share of any resistance that counts
+}
 
 export interface ActiveEffect {
   effect: EffectId;
@@ -43,6 +52,8 @@ export abstract class Combatant {
   lastAttacker: Combatant | null = null;
   hitFlash = 0;
   blocking = false;
+  /** Seconds of frost left on this body: it moves and attacks slowly. */
+  chill = 0;
 
   get maxHealth() { return this.maxHealthBase + this.effectMag('fortifyHealth'); }
   get maxMagicka() { return this.maxMagickaBase; }
@@ -51,7 +62,10 @@ export abstract class Combatant {
   abstract attr(a: AttributeId): number;
   abstract skill(s: SkillId): number;
   abstract armorRating(): number;
-  resist(_kind: DamageKind): number { return 0; }
+  resist(_kind: ResistKey | DamageKind): number { return 0; }
+  /** Compared with the target's evasion to decide between clean and glancing blows. */
+  abstract attackRating(skill: SkillId): number;
+  abstract evasion(): number;
   protected abstract onDeath(killer: Combatant | null): void;
   protected onDamaged(_amount: number, _kind: DamageKind, _source: Combatant | null): void { /* hook */ }
 
@@ -68,22 +82,25 @@ export abstract class Combatant {
   hasEffect(id: EffectId) { return this.effects.some((e) => e.effect === id); }
 
   /** Returns the damage actually dealt. */
-  takeDamage(amount: number, kind: DamageKind, source: Combatant | null, opts: { ignoreArmor?: boolean } = {}): number {
+  takeDamage(amount: number, kind: DamageKind, source: Combatant | null, opts: HitOptions = {}): number {
     if (this.dead || amount <= 0) return 0;
     let dmg = amount;
     if (kind === 'stamina') { this.stamina = Math.max(0, this.stamina - dmg); return dmg; }
     if (kind === 'lucidity') { this.onDamaged(dmg, kind, source); return dmg; }
     if (kind === 'physical' && !opts.ignoreArmor) {
-      const ar = this.armorRating() + this.effectMag('shield');
+      const ar = this.armorRating() * (opts.armorScale ?? 1) + this.effectMag('shield');
       dmg = Math.max(dmg * 0.25, (dmg * dmg) / (dmg + ar * 0.6));
     }
-    dmg *= 1 - Math.max(-1, Math.min(1, this.resist(kind)));
+    let res = this.resist(kind) + (opts.type ? this.resist(opts.type) : 0);
+    if (res > 0) res *= opts.resistScale ?? 1;
+    dmg *= 1 - Math.max(-1, Math.min(1, res));
+    if (dmg <= 0) return 0;
     if (kind === 'shock') this.magicka = Math.max(0, this.magicka - dmg * 0.25);
     this.health -= dmg;
     this.hitFlash = 0.25;
     if (source) this.lastAttacker = source;
     this.onDamaged(dmg, kind, source);
-    if (this.health <= 0) { this.health = 0; this.die(source); }
+    if (this.health <= 0) { this.health = 0; this.die(source ?? this.lastAttacker); }
     return dmg;
   }
 
@@ -97,6 +114,15 @@ export abstract class Combatant {
   heal(n: number) { if (!this.dead) this.health = Math.min(this.maxHealth, this.health + n); }
   restoreMagicka(n: number) { this.magicka = Math.min(this.maxMagicka, this.magicka + n); }
   restoreStamina(n: number) { this.stamina = Math.min(this.maxStamina, this.stamina + n); }
+
+  /** What an element does beyond its damage: fire smoulders, frost slows. */
+  protected onElement(kind: DamageKind, mag: number, caster: Combatant | null) {
+    const taken = 1 - this.resist(kind);
+    if (this.dead || taken <= 0) return;
+    const hold = caster?.isPlayer && G.player.has('deepBurn') ? 1.5 : 1;
+    if (kind === 'fire') this.applyEffect({ effect: 'fireDamage', magnitude: mag * 0.075 * hold, duration: 4, range: 'self' }, 'smouldering', caster);
+    if (kind === 'frost') this.chill = Math.max(this.chill, 3 * hold * taken);
+  }
 
   /** Apply a list of effect instances (from a spell, potion or hit). */
   applyEffects(list: EffectInstance[], source: string, caster: Combatant | null, scale = 1) {
@@ -121,7 +147,11 @@ export abstract class Combatant {
 
   protected instant(id: EffectId, mag: number, caster: Combatant | null, _e: EffectInstance) {
     const dk = DAMAGE_OF[id];
-    if (dk) { this.takeDamage(mag, dk, caster); return; }
+    if (dk) {
+      this.takeDamage(mag, dk, caster, { resistScale: caster?.isPlayer && G.player.has('unmake') ? 0.5 : 1 });
+      this.onElement(dk, mag, caster);
+      return;
+    }
     switch (id) {
       case 'restoreHealth': this.heal(mag); break;
       case 'restoreMagicka': this.restoreMagicka(mag); break;
@@ -152,6 +182,7 @@ export abstract class Combatant {
       void def;
     }
     if (this.hitFlash > 0) this.hitFlash -= dt;
+    if (this.chill > 0) this.chill -= dt;
   }
 
   protected onEffectExpired(_e: ActiveEffect) { /* hook */ }

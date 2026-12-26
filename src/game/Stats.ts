@@ -3,6 +3,7 @@ import type { AttributeId, SkillId } from '../data/types';
 import {
   ATTRIBUTES, BASE_ATTRIBUTE, CALLINGS, LEVEL_UP_SKILL_UPS, MAJOR_SKILL_BASE, MINOR_SKILL_BASE, MISC_SKILL_BASE, OMENS, ORIGINS, SKILLS, SKILL_BY_ID,
 } from '../data/character';
+import type { PerkDef } from '../data/perks';
 import type { PlayerState } from './State';
 
 export const ATTR_IDS = ATTRIBUTES.map((a) => a.id);
@@ -42,6 +43,7 @@ export function newPlayerState(name: string, origin: string, calling: string, om
     readied: null,
     cell: 'exterior', pos: [0, 0, 0], yaw: 0, pitch: 0,
     factions: {}, readBooks: [], trainedThisLevel: 0, appearance,
+    perks: [], hotbar: [null, null, null, null, null, null], coating: null,
   };
   ps.readied = (c.startingSpells ?? [])[0] ?? null;
   return ps;
@@ -59,11 +61,10 @@ export function xpNeeded(ps: PlayerState, s: SkillId) {
   return (1 + ps.skills[s] / 4) * mult * spec;
 }
 
+/** Attribute points gained at level-up. Practice helps, but no level is wasted. */
 export function attrMultiplier(ups: number) {
-  if (ups <= 0) return 1;
-  if (ups <= 4) return 2;
-  if (ups <= 7) return 3;
-  if (ups <= 9) return 4;
+  if (ups <= 0) return 3;
+  if (ups <= 4) return 4;
   return 5;
 }
 
@@ -83,14 +84,20 @@ export function raiseSkill(ps: PlayerState, s: SkillId): boolean {
 
 export function canLevel(ps: PlayerState) { return ps.levelProgress >= LEVEL_UP_SKILL_UPS; }
 
+export function healthPerLevel(ps: PlayerState) { return 3 + Math.round(ps.attributes.endurance / 10); }
+
+/** One perk point per level. */
+export function perkPoints(ps: PlayerState) { return ps.level - ps.perks.length; }
+export function canTakePerk(ps: PlayerState, p: PerkDef) { return perkPoints(ps) > 0 && ps.skills[p.skill] >= p.level && !(ps.perks as string[]).includes(p.id); }
+
 export function applyLevelUp(ps: PlayerState, chosen: AttributeId[]) {
   for (const a of chosen) {
-    const gain = a === 'luck' ? 1 : attrMultiplier(ps.attrUps[a] ?? 0);
+    const gain = a === 'luck' ? 2 : attrMultiplier(ps.attrUps[a] ?? 0);
     ps.attributes[a] = Math.min(100, ps.attributes[a] + gain);
   }
   ps.level += 1;
   ps.levelProgress -= LEVEL_UP_SKILL_UPS;
-  ps.healthBase += Math.round(ps.attributes.endurance / 10);
+  ps.healthBase += healthPerLevel(ps);
   for (const a of ATTR_IDS) ps.attrUps[a] = 0;
   ps.trainedThisLevel = 0;
 }

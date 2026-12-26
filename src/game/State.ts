@@ -2,7 +2,8 @@
  * The entire persistent game state lives in one plain JSON object (WorldState). Saving = JSON.stringify.
  * Every system reads/writes through it, which also makes future co-op sync straightforward.
  */
-import type { AttributeId, EquipSlot, ItemDef, SkillId, SpellDef } from '../data/types';
+import type { PerkId } from '../data/perks';
+import type { AttributeId, EffectInstance, EquipSlot, ItemDef, SkillId, SpellDef } from '../data/types';
 import { ITEM_BY_ID } from '../data/items';
 import { SPELL_BY_ID } from '../data/magic';
 
@@ -37,6 +38,9 @@ export interface PlayerState {
   readBooks: string[];
   trainedThisLevel: number;
   appearance: { skin: number; hair: number };
+  perks: PerkId[];
+  hotbar: (string | null)[];              // 'item:<id>' or 'spell:<id>', keys 1-6
+  coating: { name: string; effects: EffectInstance[]; hits: number } | null; // on the equipped weapon
 }
 
 export interface QuestState { stage: number; done: boolean; failed: boolean }
@@ -71,6 +75,7 @@ export interface WorldState {
   mark: { cell: string; pos: [number, number, number]; yaw: number } | null;
   lastBed: { cell: string; pos: [number, number]; yaw: number } | null;
   visited: string[];                // settlement ids discovered
+  bestiary: Record<string, number>; // creature id → how many the player has seen die
   merchantGold: Record<string, { gold: number; day: number }>;
   player: PlayerState;
   stats: { kills: number; spellsCast: number; potionsBrewed: number; daysSurvived: number };

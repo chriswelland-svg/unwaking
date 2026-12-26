@@ -13,7 +13,8 @@ import { SETTLEMENTS } from '../data/world';
 import * as S from './Screens';
 import { DialogueUI } from './DialogueUI';
 import { ALL_BOOKS as BOOKS } from '../data/packs';
-import type { DialogueChoice } from '../data/types';
+import type { DialogueChoice, ResistKey } from '../data/types';
+import { KNOWN_AFTER } from '../game/Game';
 
 export interface Screen { name: string; el: HTMLElement; onClose?: () => void; refresh?: () => void; modal?: boolean }
 
@@ -31,6 +32,9 @@ export class UI {
   private targetBox: HTMLElement;
   private crosshair: HTMLElement;
   private status: HTMLElement;
+  private hotbar: HTMLElement;
+  /** The item or spell under the pointer in an open list, ready to be put in a quick slot. */
+  hovered: string | null = null;
   private fadeEl: HTMLElement;
   private dreamEl: HTMLElement;
   private damageEl: HTMLElement;
@@ -55,7 +59,8 @@ export class UI {
     this.targetBox = h('div', { class: 'target-box' });
     this.crosshair = h('div', { class: 'crosshair' });
     this.status = h('div', { class: 'hud-status' });
-    this.hud = h('div', { class: 'hud hidden' }, this.compass, this.crosshair, this.prompt, this.bars, this.targetBox, this.status, this.banner);
+    this.hotbar = h('div', { class: 'hotbar' });
+    this.hud = h('div', { class: 'hud hidden' }, this.hotbar, this.compass, this.crosshair, this.prompt, this.bars, this.targetBox, this.status, this.banner);
     this.damageEl = h('div', { class: 'damage-flash' });
     this.dreamEl = h('div', { class: 'dream-overlay' });
     this.fadeEl = h('div', { class: 'fade' });
@@ -99,6 +104,34 @@ export class UI {
     this.hud.classList.toggle('glitch', lucid < 25);
   }
 
+  /** A blow landed: show who, how much, and how well. */
+  showHit(a: Actor, dealt: number, how: 'hit' | 'glance' | 'crit') {
+    this.showTarget(a);
+    const el = h('div', { class: `hit-num ${how}` }, how === 'glance' ? `${Math.max(1, Math.round(dealt))} glancing` : how === 'crit' ? `${Math.round(dealt)} critical!` : `${Math.max(1, Math.round(dealt))}`);
+    this.hud.appendChild(el);
+    setTimeout(() => el.remove(), 800);
+  }
+
+  /** What the player has learned about a creature: its weaknesses and strengths. */
+  private lore(a: Actor): string {
+    if (!a.creature || (this.game.state.bestiary[a.creature.id] ?? 0) < KNOWN_AFTER) return '';
+    const kinds: [ResistKey, string][] = [['slash', 'blades'], ['crush', 'blunt'], ['pierce', 'piercing'], ['fire', 'fire'], ['frost', 'frost'], ['shock', 'shock'], ['poison', 'poison']];
+    const weak = kinds.filter(([k]) => a.resist(k) <= -0.15).map(([, n]) => n), strong = kinds.filter(([k]) => a.resist(k) >= 0.15).map(([, n]) => n);
+    if (a.resist('physical') > 0) strong.push('plain steel');
+    return [weak.length ? `Weak to ${weak.join(', ')}` : '', strong.length ? `Resists ${strong.join(', ')}` : ''].filter(Boolean).join(' · ');
+  }
+
+  /** Keys 1-6: ready a spell, or use an item. */
+  useSlot(i: number) {
+    const g = this.game, ps = g.state.player, slot = ps.hotbar[i];
+    if (!slot) { this.message(`Slot ${i + 1} is empty. Point at an item or spell in your pack or spellbook and press ${i + 1}.`); return; }
+    const [kind, id] = [slot.slice(0, slot.indexOf(':')), slot.slice(slot.indexOf(':') + 1)];
+    if (kind === 'spell') { ps.readied = id; audio.play('ui'); return; }
+    if (g.player.count(id) <= 0) { this.message(`You have no ${g.itemName(id)}.`); return; }
+    if (g.player.isEquipped(id)) { if (itemDef(id, g.state)?.weapon) g.player.weaponDrawn = !g.player.weaponDrawn; return; }
+    g.player.use(id);
+  }
+
   showTarget(a: Actor | null) { this.targetActor = a; this.targetTimer = 4; }
 
   fade(cb: () => void, dur = 0.7) {
@@ -107,6 +140,13 @@ export class UI {
     this.fadeEl.style.transitionDuration = `${dur / 2}s`;
     this.fadeEl.classList.add('on');
     setTimeout(() => { cb(); this.fadeEl.classList.remove('on'); this.fading = false; }, (dur / 2) * 1000);
+  }
+
+  private sneakWord() {
+    const p = this.game.player;
+    let most = 0;
+    for (const a of this.game.actors.active) if (!a.dead && a.hostile && !a.ally) { if (a.target === p) return 'hunted'; most = Math.max(most, a.awareness); }
+    return most > 0.05 ? 'something stirs' : 'hidden';
   }
 
   updateHUD(dt: number) {
@@ -145,7 +185,7 @@ export class UI {
     // target health
     if (this.targetActor && this.targetTimer > 0 && !this.targetActor.dead) {
       this.targetTimer -= dt;
-      clear(this.targetBox).append(h('div', { class: 'target-name' }, this.targetActor.name), bar('hp small', this.targetActor.health, this.targetActor.maxHealth));
+      clear(this.targetBox).append(h('div', { class: 'target-name' }, this.targetActor.name), bar('hp small', this.targetActor.health, this.targetActor.maxHealth), h('div', { class: 'target-lore' }, this.lore(this.targetActor)));
       this.targetBox.classList.add('show');
     } else this.targetBox.classList.remove('show');
     // status: readied spell / weapon / sneak / effects
@@ -155,11 +195,20 @@ export class UI {
     clear(this.status).append(...[
       h('div', { class: 'st-weapon' }, w ? `${w.icon} ${w.name}` : '✊ Fists', p.weaponDrawn ? '' : h('small', null, ' (sheathed)')),
       h('div', { class: 'st-spell' }, sp ? `✦ ${sp.name}` : h('small', null, 'no spell readied')),
-      p.sneaking ? h('div', { class: 'st-sneak' }, '👁 sneaking') : null,
+      ps.coating ? h('div', { class: 'st-coat' }, `☠ ${ps.coating.name} (${ps.coating.hits})`) : null,
+      p.sneaking ? h('div', { class: 'st-sneak' }, `👁 ${this.sneakWord()}`) : null,
       g.state.bounty > 0 ? h('div', { class: 'st-bounty' }, `Bounty ${g.state.bounty}`) : null,
       effects.length ? h('div', { class: 'st-effects' }, effects.slice(0, 6).map((e) => h('span', { title: e.effect }, `${effectGlyph(e.effect)}${Math.ceil(e.remaining)}`))) : null,
       p.carriedWeight() > p.capacity() ? h('div', { class: 'st-bounty' }, 'Overencumbered') : null,
     ].filter((x): x is HTMLDivElement => !!x));
+    clear(this.hotbar).append(...ps.hotbar.map((slot, i) => {
+      const id = slot?.slice(slot.indexOf(':') + 1);
+      const item = slot?.startsWith('item:') ? itemDef(id!, g.state) : null;
+      const spell = slot?.startsWith('spell:') ? spellDef(id!, g.state) : null;
+      const n = item ? p.count(id!) : 0;
+      const on = (!!spell && ps.readied === id) || (!!item && p.isEquipped(id!));
+      return h('div', { class: `hot ${on ? 'on' : ''} ${item && !n ? 'gone' : ''}`, title: item?.name ?? spell?.name ?? '' }, h('i', null, i + 1), item ? item.icon : spell ? '✦' : '', n > 1 ? h('small', null, n) : null);
+    }));
     // click-to-continue overlay
     this.clickToPlay.classList.toggle('hidden', g.input.locked || this.isPaused() || p.dead);
     for (const s of this.stack) s.refresh?.();
@@ -228,6 +277,19 @@ export class UI {
       } else this.open('pause');
       return;
     }
+    for (let i = 0; i < 6; i++) {
+      if (!input.keyPressed(`Digit${i + 1}`)) continue;
+      const top = this.top()?.name;
+      if (!top) this.useSlot(i);
+      else if ((top === 'inventory' || top === 'spells') && this.hovered) {
+        const bar = g.state.player.hotbar;
+        const at = bar.indexOf(this.hovered);
+        if (at >= 0) bar[at] = null;
+        bar[i] = this.hovered;
+        const id = this.hovered.slice(this.hovered.indexOf(':') + 1);
+        this.message(`${this.hovered.startsWith('spell:') ? spellDef(id, g.state)?.name : g.itemName(id)} is on key ${i + 1}.`);
+      }
+    }
     const blocking = this.stack.some((s) => s.modal || ['dialogue', 'barter', 'container', 'levelup', 'pause', 'settings', 'save', 'load', 'controls', 'book', 'spellmaker', 'travel', 'training', 'buyspells', 'rest', 'arrest', 'prompt', 'credits'].includes(s.name));
     if (blocking) return;
     if (input.wasPressed('inventory')) this.open('inventory');
@@ -280,7 +342,7 @@ function glitch(t: string) {
 }
 
 function effectGlyph(e: string) {
-  const m: Record<string, string> = { restoreHealth: '❤', fireDamage: '🔥', frostDamage: '❄', shockDamage: '⚡', poison: '☠', feather: '🪶', jump: '⤒', levitate: '☁', waterWalking: '≈', light: '☀', nightEye: '◐', dreamwalk: '◌', shield: '⛨', speed: '»', fortifyAttribute: '↑', detectLife: '◎', swiftSwim: '~' };
+  const m: Record<string, string> = { restoreHealth: '❤', fireDamage: '🔥', frostDamage: '❄', shockDamage: '⚡', poison: '☠', feather: '🪶', jump: '⤒', levitate: '☁', waterWalking: '≈', light: '☀', nightEye: '◐', dreamwalk: '◌', shield: '⛨', speed: '»', resistFire: '♨', resistFrost: '❅', resistShock: 'ϟ', resistPoison: '✚', fortifyAttribute: '↑', detectLife: '◎', swiftSwim: '~' };
   return m[e] ?? '✦';
 }
 
