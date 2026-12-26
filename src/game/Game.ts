@@ -104,7 +104,7 @@ export class Game {
   /** Heavy one-time world generation (terrain, props, buildings). */
   buildWorld() {
     this.world = new World();
-    this.scene.add(this.world.sky.group, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
+    this.scene.add(this.world.sky.group, this.world.sky.fill, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
   }
 
   applySettings() {

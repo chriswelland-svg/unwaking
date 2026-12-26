@@ -108,7 +108,9 @@ const WASH_GLSL = /* glsl */ `
 vec3 washLight(vec3 lit, vec3 alb) {
   float a = max(dot(alb, vec3(0.3, 0.6, 0.1)), 0.004);
   float l = dot(lit, vec3(0.3, 0.6, 0.1)) / a;
-  lit /= 1.0 + 0.45 * max(l - 0.9, 0.0); l = l / (1.0 + 0.45 * max(l - 0.9, 0.0)); // paper has a ceiling
+  // paper has a ceiling, and it sits lower indoors where lamps are close to everything
+  float over = uInterior > 0.5 ? 1.0 + 1.3 * max(l - 0.45, 0.0) : 1.0 + 0.45 * max(l - 0.9, 0.0);
+  lit /= over; l /= over;
   float lb = log2(l + 0.02) * 1.15;
   float band = (floor(lb) + smoothstep(0.38, 0.62, fract(lb))) / 1.15;
   return lit * mix(1.0, exp2(band + 0.3) / (l + 0.02), 0.85);

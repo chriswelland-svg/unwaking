@@ -68,6 +68,8 @@ const SHADOW_SPAN = 58; // metres either side of the player that receive sun sha
 
 export class Sky {
   group = new THREE.Group();
+  /** Fill light. Kept apart from the dome because interiors hide the dome but still need it. */
+  fill = new THREE.Group();
   sun = new THREE.DirectionalLight(0xffffff, 3);
   hemi = new THREE.HemisphereLight(0xbfd0ff, 0x403830, 1);
   ambient = new THREE.AmbientLight(0xffffff, 0.1);
@@ -106,7 +108,8 @@ export class Sky {
     sh.mapSize.set(2048, 2048);
     Object.assign(sh.camera, { left: -SHADOW_SPAN, right: SHADOW_SPAN, top: SHADOW_SPAN, bottom: -SHADOW_SPAN, near: 1, far: 420 });
     sh.bias = -0.0004; sh.normalBias = 0.06; sh.radius = 2.5;
-    this.group.add(this.sun, this.sun.target, this.hemi, this.ambient);
+    this.group.add(this.sun, this.sun.target);
+    this.fill.add(this.hemi, this.ambient);
   }
 
   /**
@@ -169,11 +172,11 @@ export class Sky {
     this.daylight = 0;
     this.sun.intensity = 0;
     ENV.uInterior.value = 1;
-    this.hemi.intensity = 2.6;
+    this.hemi.intensity = 2.4;
     this.hemi.color.setHex(ambient).multiplyScalar(6).lerp(new THREE.Color(0.30, 0.27, 0.26), 0.55);
     this.hemi.groundColor.setHex(ambient).multiplyScalar(3).lerp(new THREE.Color(0.16, 0.13, 0.12), 0.55);
-    this.ambient.intensity = 0.12;
+    this.ambient.intensity = 0.15;
     this.ambient.color.setHex(0xc8c0e0);
-    this.exposure = 1.7;
+    this.exposure = 1.8;
   }
 }

@@ -160,8 +160,8 @@ export class World {
         }
       }
       if (b.id === 'b_fang') {
-        const glow = new THREE.Mesh(new THREE.SphereGeometry(0.8, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 6.5, 3) }));
-        glow.position.set(b.pos[0], gy + b.size[2] + 1.7, b.pos[1]);
+        const glow = new THREE.Mesh(new THREE.SphereGeometry(0.9, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(16, 11, 5) }));
+        glow.position.set(b.pos[0], gy + b.size[2] + 2.2, b.pos[1]);
         const light = new THREE.PointLight(0xffe0a0, 120, 110, 1.2);
         light.position.copy(glow.position);
         cell.root.add(glow, light);
@@ -480,41 +480,41 @@ export class World {
     const wallCol = pal.wall, floorCol = pal.floor, ceilCol = pal.ceil;
     const wallJitter = g.theme === 'crypt' ? 0.0 : g.theme === 'heart' ? 0.26 : 0.22;
     const surf: SurfaceName = g.theme === 'crypt' ? 'masonry' : g.theme === 'heart' ? 'flesh' : g.theme === 'salt' ? 'crystal' : 'rock';
-    const rough = g.theme !== 'crypt', rows = rough ? 5 : 1, seg = (len: number) => (rough ? Math.max(1, Math.round(len * 1.4)) : 1);
+    const rough = g.theme !== 'crypt', rows = rough ? 5 : 1, lap = rough ? 0.5 : 0, /* rough walls overlap so their ragged edges leave no gaps */ seg = (len: number) => (rough ? Math.max(1, Math.round(len * 1.4)) : 1);
     // floor & ceiling per occupied cell (merged), walls along boundary edges
     for (const k of occ) {
       const [x, z] = k.split(',').map(Number);
-      const shadeF = (Math.abs(x * 7 + z * 13) % 3) * 0.012;
+      const shadeF = rough ? 0 : (Math.abs(x * 7 + z * 13) % 3) * 0.012;
       parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), new THREE.Color(floorCol).offsetHSL(0, 0, shadeF).getHex(), M(x + 0.5, -0.1, z + 0.5), 0, 1, surf === 'crystal' ? 'rock' : surf));
       parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), ceilCol, M(x + 0.5, H + 0.1, z + 0.5), 0, 1, surf === 'masonry' || surf === 'crystal' ? 'rock' : surf));
     }
     // horizontal runs (walls facing ±z)
     for (let z = minZ - 1; z <= maxZ; z++) {
       for (const side of [-1, 1]) {
-        let run = -1;
+        let run = NaN;
         for (let x = minX - 1; x <= maxX + 1; x++) {
           const edge = occ.has(key(x, z)) && !occ.has(key(x, z + side));
-          if (edge && run < 0) run = x;
-          if (!edge && run >= 0) {
+          if (edge && Number.isNaN(run)) run = x;
+          if (!edge && !Number.isNaN(run)) {
             const len = x - run, wz = side > 0 ? z + 1 : z;
-            parts.push(part(new THREE.BoxGeometry(len, H, 0.5, seg(len), rows, 1), wallCol, M(run + len / 2, H / 2, wz + side * 0.25), wallJitter, run * 31 + z, surf));
+            parts.push(part(new THREE.BoxGeometry(len + lap, H + lap, 0.5, seg(len), rows, 1), wallCol, M(run + len / 2, H / 2, wz + side * 0.25), wallJitter, run * 31 + z, surf));
             cell.collision.addBox(run + len / 2, wz + side * 0.25, len, 0.5, 0);
-            run = -1;
+            run = NaN;
           }
         }
       }
     }
     for (let x = minX - 1; x <= maxX; x++) {
       for (const side of [-1, 1]) {
-        let run = -1;
+        let run = NaN;
         for (let z = minZ - 1; z <= maxZ + 1; z++) {
           const edge = occ.has(key(x, z)) && !occ.has(key(x + side, z));
-          if (edge && run < 0) run = z;
-          if (!edge && run >= 0) {
+          if (edge && Number.isNaN(run)) run = z;
+          if (!edge && !Number.isNaN(run)) {
             const len = z - run, wx = side > 0 ? x + 1 : x;
-            parts.push(part(new THREE.BoxGeometry(0.5, H, len, 1, rows, seg(len)), wallCol, M(wx + side * 0.25, H / 2, run + len / 2), wallJitter, run * 17 + x, surf));
+            parts.push(part(new THREE.BoxGeometry(0.5, H + lap, len + lap, 1, rows, seg(len)), wallCol, M(wx + side * 0.25, H / 2, run + len / 2), wallJitter, run * 17 + x, surf));
             cell.collision.addBox(wx + side * 0.25, run + len / 2, 0.5, len, 0);
-            run = -1;
+            run = NaN;
           }
         }
       }
