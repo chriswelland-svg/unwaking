@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { Input } from '../engine/Input';
 import { audio } from '../engine/Audio';
 import { clamp, lerpColor } from '../engine/math';
-import { Pipeline, type Look } from '../render/pipeline';
+import { Pipeline } from '../render/pipeline';
 import { ENV } from '../render/env';
 import { World, type Cell, type DoorData, type HarvestData, type Interactable } from '../world/World';
 import { itemPickupMesh } from '../world/Models';
@@ -85,7 +85,6 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.pipeline = new Pipeline(this.renderer);
-    this.pipeline.look = ENV.uLook.value = Number(new URLSearchParams(location.search).get('look') ?? 0) as Look;
     this.canvas = this.renderer.domElement;
     this.canvas.id = 'game-canvas';
     container.appendChild(this.canvas);

@@ -131,7 +131,7 @@ export class Sky {
     const gloom = clamp(1 - (region.r + region.g + region.b) * 1.1, 0, 1);
     hor.lerp(region, Math.max(0.55 * day * (1 - dusk * 0.55), gloom * 0.8));
     top.lerp(region, gloom * 0.45);
-    hor.multiplyScalar(1 - gloom * 0.55); top.multiplyScalar(1 - gloom * 0.45);
+    hor.multiplyScalar(1 - gloom * 0.15); top.multiplyScalar(1 - gloom * 0.2);
     this.fogColor.copy(hor);
 
     // the moon takes over as the key light once the sun is down
@@ -152,7 +152,7 @@ export class Sky {
 
     this.hemi.color.copy(top).lerp(hor, 0.45).multiplyScalar(1.6);
     this.hemi.groundColor.setHex(0x584a3c).lerp(region, 0.35).multiplyScalar(0.35 + 0.65 * day);
-    this.hemi.intensity = 0.95 + day * 0.75;
+    this.hemi.intensity = 1.35 + day * 0.4 + gloom * 0.5;
     this.ambient.color.setHex(0x9aa4d8);
     this.ambient.intensity = 0.05 + (1 - day) * 0.12;
     (this.stars.material as THREE.PointsMaterial).opacity = clamp(1 - day * 2.2, 0, 1);
@@ -169,7 +169,7 @@ export class Sky {
     this.daylight = 0;
     this.sun.intensity = 0;
     ENV.uInterior.value = 1;
-    this.hemi.intensity = 1;
+    this.hemi.intensity = 2.6;
     this.hemi.color.setHex(ambient).multiplyScalar(6).lerp(new THREE.Color(0.30, 0.27, 0.26), 0.55);
     this.hemi.groundColor.setHex(ambient).multiplyScalar(3).lerp(new THREE.Color(0.16, 0.13, 0.12), 0.55);
     this.ambient.intensity = 0.12;

@@ -7,9 +7,10 @@ import { Rng, hashString } from '../engine/math';
 import { CollisionWorld } from './Collision';
 import { Terrain } from './Terrain';
 import { Sky } from './Sky';
+import type { SurfaceName } from '../render/materials';
 import { GrassField, heightTexture, seaMesh, terrainMaterial } from './Ground';
 import {
-  GRASS_TINT, VC_BASIC, VC_MAT, buildingModel, containerModel, dockMesh, furnitureModel, itemPickupMesh, merge, part, M, propGeometry, ribGeometry, roomShell, signpost, solid,
+  GRASS_TINT, VC_BASIC, VC_MAT, buildingModel, containerModel, dockMesh, furnitureModel, itemPickupMesh, merge, part, M, propGeometry, ribGeometry, continuous, gradient, tube, boulderGeo, roomShell, signpost, solid,
 } from './Models';
 import {
   BUILDINGS, CONTAINERS, DOCKS, INTERIORS, PLACED_ITEMS, REGIONS, RIBCAGE, SETTLEMENTS, SIGNPOSTS, SPAWN_POINTS, WORLD_SIZE,
@@ -159,7 +160,7 @@ export class World {
         }
       }
       if (b.id === 'b_fang') {
-        const glow = new THREE.Mesh(new THREE.SphereGeometry(1.4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff0a0 }));
+        const glow = new THREE.Mesh(new THREE.SphereGeometry(0.8, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 6.5, 3) }));
         glow.position.set(b.pos[0], gy + b.size[2] + 1.7, b.pos[1]);
         const light = new THREE.PointLight(0xffe0a0, 120, 110, 1.2);
         light.position.copy(glow.position);
@@ -211,12 +212,13 @@ export class World {
     for (const [x, z] of [[20, 342], [-300, 32], [370, -110], [300, 64]] as [number, number][]) {
       const y = t.heightAt(x, z);
       const fire = new THREE.Group();
-      fire.add(solid(merge([
-        part(new THREE.CylinderGeometry(0.08, 0.08, 1.2, 4), 0x3a2a1a, M(0, 0.1, 0, 0, 0, 1.3)),
-        part(new THREE.CylinderGeometry(0.08, 0.08, 1.2, 4), 0x3a2a1a, M(0, 0.1, 0, 1.3, 0, 0)),
-        ...Array.from({ length: 8 }, (_, i) => part(new THREE.DodecahedronGeometry(0.2, 0), 0x6a6460, M(Math.cos(i * 0.8) * 0.75, 0.08, Math.sin(i * 0.8) * 0.75))),
-      ]), VC_MAT));
-      const flame = solid(merge([part(new THREE.ConeGeometry(0.35, 1.0, 5), 0xff8020, M(0, 0.55, 0)), part(new THREE.ConeGeometry(0.2, 0.7, 5), 0xffe060, M(0.05, 0.45, 0.05))]), VC_BASIC);
+      const logs = Array.from({ length: 5 }, (_, i) => { const a = (i / 5) * Math.PI * 2; return part(new THREE.CylinderGeometry(0.07, 0.085, 1.0, 9), 0x3a281c, M(Math.sin(a) * 0.24, 0.24, Math.cos(a) * 0.24, 0, a, 0).multiply(M(0, 0, 0, -0.95)), 0.008, i, 'wood'); });
+      fire.add(solid(merge([...logs,
+        ...Array.from({ length: 11 }, (_, i) => part(boulderGeo(0.19, 2, i), 0x77716a, M(Math.cos(i * 0.571) * 0.78, 0.06, Math.sin(i * 0.571) * 0.78, 0, i, 0), 0, 1, 'rock')),
+        ...Array.from({ length: 14 }, (_, i) => part(boulderGeo(0.06, 1, i), 0xff5418, M(Math.sin(i * 2.4) * 0.09 * Math.sqrt(i), 0.05, Math.cos(i * 2.4) * 0.09 * Math.sqrt(i)), 0, 1, 'glow')),
+      ])));
+      const tongues = Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * Math.PI * 2, k = i ? 0.55 + 0.35 * ((i * 7) % 5) / 5 : 1, d = i ? 0.2 : 0; return gradient(part(tube([[Math.sin(a) * d, 0.1, Math.cos(a) * d], [Math.sin(a + 0.8) * d * 1.2, 0.5 * k, Math.cos(a + 0.8) * d * 1.2], [Math.sin(a) * d * 0.4, 1.25 * k, Math.cos(a) * d * 0.4]], (t) => 0.17 * k * Math.sin(Math.min(1, 0.3 + t * 0.98) * Math.PI) + 0.003, 9, 9), 0xffffff), 0.1, 1.2 * k, 0xffb040, 0xe03c08); });
+      const flame = solid(merge(tongues), VC_BASIC);
       flame.name = 'flame';
       fire.add(flame);
       const light = new THREE.PointLight(0xff8030, 30, 22, 1.2);
@@ -415,7 +417,9 @@ export class World {
     }
     for (const l of def.lights) {
       const pl = new THREE.PointLight(firelight(l.color), (l.intensity ?? 1.6) * 9, Math.max(w, d) * 1.8, 1.1);
-      pl.position.set(l.pos[0], h * 0.7, l.pos[1]);
+      const off = Math.hypot(l.pos[0], l.pos[1]) || 1, pull = Math.min(0.95, off) / off; // stand clear of the hearth or wall it belongs to
+      pl.position.set(l.pos[0] * (1 - pull), Math.min(h * 0.62, 2.4), l.pos[1] * (1 - pull));
+      if (l === def.lights[0]) { pl.castShadow = true; pl.shadow.mapSize.set(512, 512); pl.shadow.bias = -0.004; pl.shadow.normalBias = 0.03; pl.shadow.radius = 3; pl.shadow.camera.near = 0.15; }
       cell.root.add(pl);
     }
     const out = this.doorOutside.get(def.id);
@@ -474,13 +478,15 @@ export class World {
     const parts: THREE.BufferGeometry[] = [];
     const pal = DUNGEON_PALETTE[g.theme];
     const wallCol = pal.wall, floorCol = pal.floor, ceilCol = pal.ceil;
-    const wallJitter = g.theme === 'crypt' ? 0.04 : g.theme === 'heart' ? 0.4 : 0.3;
+    const wallJitter = g.theme === 'crypt' ? 0.0 : g.theme === 'heart' ? 0.26 : 0.22;
+    const surf: SurfaceName = g.theme === 'crypt' ? 'masonry' : g.theme === 'heart' ? 'flesh' : g.theme === 'salt' ? 'crystal' : 'rock';
+    const rough = g.theme !== 'crypt', rows = rough ? 5 : 1, seg = (len: number) => (rough ? Math.max(1, Math.round(len * 1.4)) : 1);
     // floor & ceiling per occupied cell (merged), walls along boundary edges
     for (const k of occ) {
       const [x, z] = k.split(',').map(Number);
       const shadeF = (Math.abs(x * 7 + z * 13) % 3) * 0.012;
-      parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), new THREE.Color(floorCol).offsetHSL(0, 0, shadeF).getHex(), M(x + 0.5, -0.1, z + 0.5)));
-      parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), ceilCol, M(x + 0.5, H + 0.1, z + 0.5)));
+      parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), new THREE.Color(floorCol).offsetHSL(0, 0, shadeF).getHex(), M(x + 0.5, -0.1, z + 0.5), 0, 1, surf === 'crystal' ? 'rock' : surf));
+      parts.push(part(new THREE.BoxGeometry(1, 0.2, 1), ceilCol, M(x + 0.5, H + 0.1, z + 0.5), 0, 1, surf === 'masonry' || surf === 'crystal' ? 'rock' : surf));
     }
     // horizontal runs (walls facing ±z)
     for (let z = minZ - 1; z <= maxZ; z++) {
@@ -491,7 +497,7 @@ export class World {
           if (edge && run < 0) run = x;
           if (!edge && run >= 0) {
             const len = x - run, wz = side > 0 ? z + 1 : z;
-            parts.push(part(new THREE.BoxGeometry(len, H, 0.5, Math.max(1, Math.round(len)), 2, 1), wallCol, M(run + len / 2, H / 2, wz + side * 0.25), wallJitter, run * 31 + z));
+            parts.push(part(new THREE.BoxGeometry(len, H, 0.5, seg(len), rows, 1), wallCol, M(run + len / 2, H / 2, wz + side * 0.25), wallJitter, run * 31 + z, surf));
             cell.collision.addBox(run + len / 2, wz + side * 0.25, len, 0.5, 0);
             run = -1;
           }
@@ -506,20 +512,20 @@ export class World {
           if (edge && run < 0) run = z;
           if (!edge && run >= 0) {
             const len = z - run, wx = side > 0 ? x + 1 : x;
-            parts.push(part(new THREE.BoxGeometry(0.5, H, len, 1, 2, Math.max(1, Math.round(len))), wallCol, M(wx + side * 0.25, H / 2, run + len / 2), wallJitter, run * 17 + x));
+            parts.push(part(new THREE.BoxGeometry(0.5, H, len, 1, rows, seg(len)), wallCol, M(wx + side * 0.25, H / 2, run + len / 2), wallJitter, run * 17 + x, surf));
             cell.collision.addBox(wx + side * 0.25, run + len / 2, 0.5, len, 0);
             run = -1;
           }
         }
       }
     }
-    cell.root.add(solid(merge(parts), VC_MAT));
+    cell.root.add(solid(continuous(merge(parts))));
 
     // entry & exit (south wall of the first room)
     const r0 = rooms[0];
     cell.entry = { pos: [r0.x, r0.z + r0.d / 2 - 2], yaw: 0 };
     const out = this.doorOutside.get(def.id);
-    const door = solid(merge([part(new THREE.BoxGeometry(1.6, 2.4, 0.2), 0x2a1a10, M(0, 1.2, 0)), part(new THREE.TorusGeometry(1.1, 0.18, 5, 10, Math.PI), 0xb0a890, M(0, 2.2, 0))]), VC_MAT);
+    const door = solid(merge([part(new THREE.BoxGeometry(1.6, 2.4, 0.14), 0x5a4430, M(0, 1.2, 0), 0, 1, 'planks'), ...[0.5, 1.9].map((y) => part(new THREE.BoxGeometry(1.5, 0.1, 0.18), 0x3c3a38, M(0, y, 0), 0, 1, 'metal')), part(tube([[-1, -0.2, 0], [-1.05, 1.5, 0], [0, 2.75, 0], [1.05, 1.5, 0], [1, -0.2, 0]], () => 0.19, 24, 10), 0xc8bea2, undefined, 0.01, 1, 'bone')]), VC_MAT);
     door.position.set(r0.x, 0, r0.z + r0.d / 2 - 0.15);
     cell.root.add(door);
     cell.interactables.push({ kind: 'door', id: `exit_${def.id}`, pos: new THREE.Vector3(r0.x, 1.2, r0.z + r0.d / 2 - 0.4), label: 'Vhal (outside)', data: { to: 'exterior', pos: out?.pos ?? [0, 0], yaw: out?.yaw ?? 0, label: 'Vhal (outside)' } as DoorData });
@@ -547,7 +553,7 @@ export class World {
     };
     const lightCols = theme === 'salt' ? [0xff6070, 0xffb0a0, 0xff8090] : theme === 'cave' ? [0x60ffc0, 0x9070ff, 0x80ffa0] : theme === 'heart' ? [0xff4060, 0xff8090, 0xc040ff] : [0xff9040, 0x9070ff, 0xffb060];
     rooms.forEach((r, i) => {
-      const light = new THREE.PointLight(i === bossIdx ? (g.valve ? 0xffc0a0 : 0xff4030) : rng.pick(lightCols), i === bossIdx ? (g.valve ? 14 : 26) : 16, Math.max(r.w, r.d) * 1.6, 1.1);
+      const light = new THREE.PointLight(firelight(i === bossIdx ? (g.valve ? 0xffc0a0 : 0xff4030) : rng.pick(lightCols)), i === bossIdx ? (g.valve ? 14 : 26) : 16, Math.max(r.w, r.d) * 1.6, 1.1);
       light.position.set(r.x, H - 1, r.z);
       cell.root.add(light);
       const rx = () => r.x + rng.range(-r.w / 2 + 1, r.w / 2 - 1), rz = () => r.z + rng.range(-r.d / 2 + 1, r.d / 2 - 1);
@@ -564,15 +570,15 @@ export class World {
         const veins: THREE.BufferGeometry[] = [];
         for (let k = 0; k < rng.int(4, 7); k++) {
           const ax = rx(), az = rz(), len = rng.range(3, 7), ang = rng.range(0, Math.PI);
-          veins.push(part(new THREE.CylinderGeometry(0.12, 0.22, len, 5), rng.pick([0x9a1a30, 0x6a0a20, 0xb03050]), M(ax, 0.08, az, 0, ang, Math.PI / 2), 0.05, k));
+          veins.push(part(new THREE.CylinderGeometry(0.12, 0.22, len, 12, 14), rng.pick([0x9a1a30, 0x6a0a20, 0xb03050]), M(ax, 0.08, az, 0, ang, Math.PI / 2), 0.03, k, 'flesh'));
         }
         for (let k = 0; k < rng.int(2, 4); k++) {
           const side = rng.chance(0.5) ? -1 : 1;
-          veins.push(part(new THREE.CylinderGeometry(0.15, 0.25, H, 5), 0x8a1028, M(r.x + side * (r.w / 2 - 0.35), H / 2, rz(), rng.range(-0.3, 0.3), 0, 0), 0.06, 40 + k));
+          veins.push(part(new THREE.CylinderGeometry(0.15, 0.25, H, 12, 12), 0x8a1028, M(r.x + side * (r.w / 2 - 0.35), H / 2, rz(), rng.range(-0.3, 0.3), 0, 0), 0.035, 40 + k, 'flesh'));
         }
         cell.root.add(solid(merge(veins), VC_MAT));
         for (let k = 0; k < rng.int(1, 3); k++) {
-          const growth = new THREE.Mesh(new THREE.SphereGeometry(rng.range(0.4, 0.8), 7, 5), new THREE.MeshBasicMaterial({ color: rng.pick([0xff3060, 0xff6080, 0xc040ff]) }));
+          const growth = new THREE.Mesh(new THREE.IcosahedronGeometry(rng.range(0.3, 0.6), 3), new THREE.MeshBasicMaterial({ color: rng.pick([0xff3060, 0xff6080, 0xc040ff]) }));
           growth.position.set(rx(), rng.range(0.3, H - 1), r.x > 0 ? r.z - r.d / 2 + 0.6 : r.z + r.d / 2 - 0.6);
           cell.root.add(growth); cell.pulsers.push(growth);
         }

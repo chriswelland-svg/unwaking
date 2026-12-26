@@ -1,7 +1,7 @@
 /** First-person hands, weapon and shield rendered in their own pass so they never clip into walls. */
 import * as THREE from 'three';
 import { G } from './ctx';
-import { viewArm, weaponMesh } from '../world/Models';
+import { shieldMesh, viewArm, weaponMesh } from '../world/Models';
 import { itemDef } from './State';
 import { EFFECT_BY_ID } from '../data/magic';
 import { spellDef } from './State';
@@ -16,13 +16,14 @@ export class ViewModel {
   private shield: THREE.Object3D | null = null;
   private glow: THREE.Mesh;
   private bob = 0;
+  private hemi = new THREE.HemisphereLight(0xffffff, 0x404040, 1);
+  private sun = new THREE.DirectionalLight(0xffffff, 1);
   private light = new THREE.PointLight(0xffffff, 0, 3);
 
   constructor() {
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.0));
-    const dl = new THREE.DirectionalLight(0xffffff, 0.8); dl.position.set(1, 2, 1); this.scene.add(dl);
+    this.scene.add(this.hemi, this.sun);
     this.scene.add(this.right, this.left, this.light);
-    this.glow = new THREE.Mesh(new THREE.IcosahedronGeometry(0.05, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    this.glow = new THREE.Mesh(new THREE.IcosahedronGeometry(0.035, 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
     this.left.add(this.glow);
     this.glow.position.set(0, 0.02, -0.08);
   }
@@ -34,7 +35,7 @@ export class ViewModel {
     const chest = ps.equipped.chest ? itemDef(ps.equipped.chest, G.state) : null;
     const sleeve = chest?.color ?? 0x7a7068;
     const ra = viewArm(skin, sleeve); this.right.add(ra);
-    const la = viewArm(skin, sleeve); this.left.add(la);
+    const la = viewArm(skin, sleeve, -1); this.left.add(la);
     this.left.add(this.glow);
     const w = G.player.weaponDef();
     this.weapon = weaponMesh(w?.weapon?.model ?? 'fist', w?.color);
@@ -50,14 +51,26 @@ export class ViewModel {
     this.shield = null;
     const sh = ps.equipped.shield ? itemDef(ps.equipped.shield, G.state) : null;
     if (sh) {
-      this.shield = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.05, 8), new THREE.MeshLambertMaterial({ color: sh.color ?? 0x8a7458, flatShading: true }));
-      this.shield.rotation.set(Math.PI / 2, 0, 0);
-      this.shield.position.set(0.05, 0, -0.1);
+      this.shield = shieldMesh(sh.color ?? 0x8a7458);
+      this.shield.rotation.y = Math.PI;
+      this.shield.position.set(0.05, 0.02, -0.09);
       this.left.add(this.shield);
     }
   }
 
+  /** Light the hands with the same sun, sky and room light as the world around the camera. */
+  private relight() {
+    const sky = G.world.sky, inv = G.camera.quaternion.clone().invert();
+    this.hemi.color.copy(sky.hemi.color); this.hemi.groundColor.copy(sky.hemi.groundColor);
+    this.hemi.intensity = sky.hemi.intensity * (G.currentCell.interior ? 1.5 : 1) + sky.ambient.intensity;
+    this.hemi.position.set(0, 1, 0).applyQuaternion(inv);
+    this.sun.color.copy(sky.sun.color); this.sun.intensity = sky.sun.intensity * 0.8;
+    this.sun.position.copy(sky.sun.position).sub(sky.sun.target.position).normalize().applyQuaternion(inv);
+    if (G.currentCell.interior) { this.sun.color.set(1, 0.72, 0.45); this.sun.intensity = 0.9; this.sun.position.set(-0.5, 0.7, 0.5); }
+  }
+
   update(dt: number, moving: number) {
+    this.relight();
     const p = G.player;
     this.camera.aspect = G.camera.aspect;
     this.camera.fov = G.camera.fov;
@@ -100,7 +113,7 @@ export class ViewModel {
     // spell glow on the left hand when a spell is readied
     const sp = p.ps.readied ? spellDef(p.ps.readied, G.state) : null;
     const col = sp?.effects[0] ? EFFECT_BY_ID[sp.effects[0].effect].color : 0xffffff;
-    (this.glow.material as THREE.MeshBasicMaterial).color.setHex(col);
+    (this.glow.material as THREE.MeshBasicMaterial).color.setHex(col).multiplyScalar(3);
     this.glow.visible = !!sp && sp.kind !== 'ability' && (p.castAnim >= 0 || p.magicka >= 5) && !isBow;
     this.glow.scale.setScalar(p.castAnim >= 0 ? 2.5 : 0.7 + Math.sin(this.bob * 2) * 0.1);
     this.light.intensity = p.castAnim >= 0 ? 4 : 0;

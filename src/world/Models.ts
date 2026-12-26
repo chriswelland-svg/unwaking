@@ -1,168 +1,18 @@
-/**
- * Procedural models. Every mesh in the game is generated here from primitives with vertex colours
- * and a surface id (see render/materials.ts), so the style is consistent and there are no asset files.
- * Swap any builder for a GLTF loader later without touching gameplay code.
- */
+/** Props, buildings, rooms and furniture. People and creatures are in Bodies.ts; the kit is in Mesh.ts. */
 import * as THREE from 'three';
-import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Appearance, BuildingStyle, CreatureModel, FurnitureKind, PropKind, WeaponModel } from '../data/types';
+import type { BuildingStyle, FurnitureKind, PropKind } from '../data/types';
 import { Rng, hashString } from '../engine/math';
-import { SURF, VC_BASIC, VC_MAT, VC_MAT_DS, type SurfaceName } from '../render/materials';
+import type { SurfaceName } from '../render/materials';
+import { creatureStatic, humanoid } from './Bodies';
+import {
+  M, TAU, VC_BASIC, VC_MAT, blade, boulderGeo, box, cone, cyl, gradient, hemi, ico, lathe, merge, part, shade, solid, sph, tube,
+} from './Mesh';
 
-export { VC_BASIC, VC_MAT, VC_MAT_DS };
-
-// ───────────────────────── helpers ─────────────────────────
-const _q = new THREE.Quaternion();
-const _e = new THREE.Euler();
-const _p = new THREE.Vector3();
-const _s = new THREE.Vector3();
-
-export function M(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
-  return new THREE.Matrix4().compose(_p.set(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz));
-}
-
-let surfaceDefault: SurfaceName = 'plain';
-/** Build with a default surface for every part() that does not name one. */
-export function withSurface<T>(s: SurfaceName, fn: () => T): T {
-  const prev = surfaceDefault; surfaceDefault = s;
-  try { return fn(); } finally { surfaceDefault = prev; }
-}
-
-/** Texture coordinates in metres, projected per face, with V along the longest side so grain follows the piece. */
-function metricUV(g: THREE.BufferGeometry, scale: THREE.Vector3) {
-  const pos = g.attributes.position as THREE.BufferAttribute;
-  g.computeBoundingBox();
-  const size = g.boundingBox!.getSize(new THREE.Vector3()).multiply(scale);
-  const dims = [size.x, size.y, size.z];
-  const long = dims[1] >= Math.max(dims[0], dims[2]) * 0.8 ? 1 : dims[0] > dims[2] ? 0 : 2;
-  const uv = new Float32Array(pos.count * 2);
-  const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], n = new THREE.Vector3(), e = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i += 3) {
-    for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, i + k).multiply(scale);
-    n.subVectors(v[1], v[0]).cross(e.subVectors(v[2], v[0]));
-    const an = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
-    const ax = an[0] >= an[1] && an[0] >= an[2] ? 0 : an[1] >= an[2] ? 1 : 2;
-    const rest = [0, 1, 2].filter((d) => d !== ax);
-    const vAxis = rest.includes(long) ? long : rest[1], uAxis = rest.find((d) => d !== vAxis)!;
-    for (let k = 0; k < 3; k++) { uv[(i + k) * 2] = v[k].getComponent(uAxis) + ax * 0.37; uv[(i + k) * 2 + 1] = v[k].getComponent(vAxis); }
-  }
-  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-}
-
-/** Colour a primitive and bake a transform, ready for merging. */
-export function part(geo: THREE.BufferGeometry, color: number, m?: THREE.Matrix4, jitter = 0, seed = 1, surface: SurfaceName = surfaceDefault): THREE.BufferGeometry {
-  let g = geo.index ? geo.toNonIndexed() : geo;
-  if (g === geo) g = geo.clone();
-  const boxy = geo.type === 'BoxGeometry' || geo.type === 'PlaneGeometry';
-  if (jitter > 0) {
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const h = hashString(`${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)},${seed}`);
-      const r = new Rng(h);
-      pos.setXYZ(i, x + r.range(-jitter, jitter), y + r.range(-jitter, jitter), z + r.range(-jitter, jitter));
-    }
-  }
-  metricUV(g, m ? _s.setFromMatrixScale(m).clone() : new THREE.Vector3(1, 1, 1));
-  if (m) g.applyMatrix4(m);
-  const c = new THREE.Color(color);
-  const n = g.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
-  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  g.setAttribute('surf', new THREE.BufferAttribute(new Float32Array(n).fill(SURF[surface]), 1));
-  g.computeVertexNormals();
-  // round forms shade smoothly; real corners stay sharp
-  return boxy ? g : toCreasedNormals(g, 0.95);
-}
-
-/** Tint a finished part by height (local y): moss at the foot, sun-bleaching at the top. */
-export function gradient(g: THREE.BufferGeometry, y0: number, y1: number, low: number, high: number): THREE.BufferGeometry {
-  const pos = g.attributes.position as THREE.BufferAttribute, col = g.attributes.color as THREE.BufferAttribute;
-  const a = new THREE.Color(low), b = new THREE.Color(high), c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) { c.copy(a).lerp(b, Math.min(1, Math.max(0, (pos.getY(i) - y0) / (y1 - y0)))); col.setXYZ(i, c.r, c.g, c.b); }
-  return g;
-}
-
-export function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const g = mergeGeometries(parts, false)!;
-  g.computeBoundingSphere();
-  return g;
-}
-
-/** A shadow-casting mesh. */
-export function solid(geo: THREE.BufferGeometry, mat: THREE.Material = VC_MAT) {
-  const m = new THREE.Mesh(geo, mat);
-  if (mat !== VC_BASIC) m.castShadow = m.receiveShadow = true;
-  return m;
-}
-
-export function meshOf(parts: THREE.BufferGeometry[], mat: THREE.Material = VC_MAT) { return solid(merge(parts), mat); }
-
-/** A tube along a curve with a radius profile: stalks, ribs, roots, horns, tails. */
-export function tube(points: [number, number, number][], radius: (t: number) => number, segs = 10, sides = 8, squash = 1): THREE.BufferGeometry {
-  const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-  const fr = curve.computeFrenetFrames(segs, false);
-  const pos: number[] = [], idx: number[] = [];
-  for (let i = 0; i <= segs; i++) {
-    const p = curve.getPointAt(i / segs), r = radius(i / segs);
-    for (let k = 0; k < sides; k++) {
-      const a = (k / sides) * Math.PI * 2, cx = Math.cos(a) * r, cy = Math.sin(a) * r * squash;
-      const n = fr.normals[i], b = fr.binormals[i];
-      pos.push(p.x + n.x * cx + b.x * cy, p.y + n.y * cx + b.y * cy, p.z + n.z * cx + b.z * cy);
-    }
-  }
-  for (let i = 0; i < segs; i++) for (let k = 0; k < sides; k++) {
-    const a = i * sides + k, b = i * sides + ((k + 1) % sides);
-    idx.push(a, b, a + sides, b, b + sides, a + sides);
-  }
-  for (const [row, flip] of [[0, true], [segs, false]] as const) {
-    const c = pos.length / 3, p = curve.getPointAt(row / segs); pos.push(p.x, p.y, p.z);
-    for (let k = 0; k < sides; k++) { const a = row * sides + k, b = row * sides + ((k + 1) % sides); if (flip) idx.push(c, b, a); else idx.push(c, a, b); }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  return g;
-}
-/** A solid of revolution from [radius, height] pairs. */
-export const lathe = (pts: [number, number][], seg = 14) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(Math.max(r, 0.0001), y)), seg);
-
-const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-const cyl = (rt: number, rb: number, h: number, seg = 7) => new THREE.CylinderGeometry(rt, rb, h, seg);
-const cone = (r: number, h: number, seg = 7) => new THREE.ConeGeometry(r, h, seg);
-const sph = (r: number, w = 7, h = 5) => new THREE.SphereGeometry(r, w, h);
-const ico = (r: number, d = 0) => new THREE.IcosahedronGeometry(r, d);
-
-function shade(c: number, f: number) {
-  const col = new THREE.Color(c); col.multiplyScalar(f); return col.getHex();
-}
+export * from './Mesh';
+export * from './Bodies';
 
 // ───────────────────────── props (instanced) ─────────────────────────
 export interface PropModel { geo: THREE.BufferGeometry; basic?: boolean; radius: number; height: number; collide: number }
-
-const TAU = Math.PI * 2;
-const hemi = (r: number, w = 16, h = 6, arc = 0.5) => new THREE.SphereGeometry(r, w, h, 0, TAU, 0, Math.PI * arc);
-/** A flat pointed leaf or blade, double sided by geometry. */
-function blade(len: number, w: number, bend: number): THREE.BufferGeometry {
-  const p: number[] = [], idx: number[] = [];
-  for (const [t, ww] of [[0, 0.5], [0.45, 1], [1, 0]] as const) for (const s of ww ? [-1, 1] : [0]) p.push(s * w * ww, len * t * (1 - 0.2 * bend * t), bend * len * t * t);
-  idx.push(0, 1, 2, 1, 3, 2, 2, 3, 4, 2, 1, 0, 2, 3, 1, 4, 3, 2);
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(idx);
-  return g;
-}
-/** Lumpy stone: an icosphere pushed around by noise that is continuous across faces. */
-function boulderGeo(s: number, detail: number, seed: number, rough = 0.22): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(s, detail), pos = g.attributes.position as THREE.BufferAttribute;
-  const r = new Rng(seed), k = Array.from({ length: 7 }, () => [r.range(-1, 1), r.range(-1, 1), r.range(-1, 1), r.range(0.55, 0.92)]);
-  const v = new THREE.Vector3(), n = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).divideScalar(s);
-    let d = 1 + rough * 0.5 * Math.sin(v.x * 5.1 + seed) * Math.sin(v.y * 4.3 + seed * 1.7) * Math.sin(v.z * 4.7 + 1.1);
-    for (const [x, y, z, cut] of k) { const h = n.set(x, y, z).normalize().dot(v) * d; if (h > cut) d *= 1 - (h - cut) * 0.85; } // chiselled planes
-    pos.setXYZ(i, v.x * d * s, v.y * d * s, v.z * d * s);
-  }
-  return g;
-}
 
 /**
  * @param variant changes size and shape together (dungeon dressing)
@@ -645,68 +495,150 @@ export function buildingModel(style: BuildingStyle, size: [number, number, numbe
 }
 
 // ───────────────────────── interiors & furniture ─────────────────────────
-export const INTERIOR_COLORS: Record<string, { floor: number; wall: number; ceil: number; trim: number }> = {
-  wood: { floor: 0x5a4430, wall: 0x7a6044, ceil: 0x4a3828, trim: 0x3a2a1c },
-  stone: { floor: 0x5a5650, wall: 0x7a766e, ceil: 0x4a4640, trim: 0x3a3630 },
-  temple: { floor: 0x7a7060, wall: 0xb8ac90, ceil: 0x6a6050, trim: 0x8a7050 },
-  tent: { floor: 0x4a3a30, wall: 0x6a5a80, ceil: 0x5a4a70, trim: 0x3a3048 },
-  cave: { floor: 0x4a4038, wall: 0x5a5048, ceil: 0x3a342e, trim: 0x2a2420 },
-  crypt: { floor: 0x3a3634, wall: 0x6a6258, ceil: 0x2a2624, trim: 0xb0a890 },
+interface RoomLook { floor: [number, SurfaceName]; wall: [number, SurfaceName]; ceil: [number, SurfaceName]; trim: [number, SurfaceName] }
+const ROOMS: Record<string, RoomLook> = {
+  wood: { floor: [0x6a5038, 'planks'], wall: [0x9a8868, 'plaster'], ceil: [0x4e3c2c, 'planks'], trim: [0x46341f, 'wood'] },
+  stone: { floor: [0x6e685e, 'masonry'], wall: [0x8a8478, 'masonry'], ceil: [0x54402e, 'planks'], trim: [0x43321f, 'wood'] },
+  temple: { floor: [0x8a7e68, 'masonry'], wall: [0xc0b494, 'plaster'], ceil: [0x7c7058, 'plaster'], trim: [0xd8cdb2, 'bone'] },
+  tent: { floor: [0x5a4636, 'cloth'], wall: [0x75648c, 'cloth'], ceil: [0x65567c, 'cloth'], trim: [0x54402e, 'wood'] },
+  cave: { floor: [0x4e463c, 'rock'], wall: [0x625a50, 'rock'], ceil: [0x463f36, 'rock'], trim: [0x3a342c, 'rock'] },
+  crypt: { floor: [0x4a4642, 'masonry'], wall: [0x736b5f, 'masonry'], ceil: [0x3a3632, 'rock'], trim: [0xc8bea2, 'bone'] },
 };
 
 export function roomShell(style: string, w: number, d: number, h: number, doorX = 0): THREE.Mesh {
-  const c = INTERIOR_COLORS[style] ?? INTERIOR_COLORS.wood;
-  const t = 0.3;
-  const parts: THREE.BufferGeometry[] = [
-    part(box(w, t, d), c.floor, M(0, -t / 2, 0)),
-    part(box(w, t, d), c.ceil, M(0, h + t / 2, 0)),
-    part(box(w + t * 2, h, t), c.wall, M(0, h / 2, -d / 2 - t / 2), 0.03, 1),
-    part(box(t, h, d), c.wall, M(-w / 2 - t / 2, h / 2, 0), 0.03, 2),
-    part(box(t, h, d), c.wall, M(w / 2 + t / 2, h / 2, 0), 0.03, 3),
-  ];
+  const c = ROOMS[style] ?? ROOMS.wood, t = 0.3, parts: THREE.BufferGeometry[] = [];
+  const add = (geo: THREE.BufferGeometry, [col, s]: [number, SurfaceName], m: THREE.Matrix4, j = 0, k = 1) => parts.push(part(geo, shade(col, k), m, j, 1 + parts.length, s));
+  const soft = style === 'cave' || style === 'tent', seg = (n: number) => (soft ? Math.max(2, Math.round(n / 0.7)) : 1), j = style === 'cave' ? 0.12 : style === 'tent' ? 0.05 : 0;
+  add(box(w, t, d), c.floor, M(0, -t / 2, 0));
+  add(new THREE.BoxGeometry(w + 0.2, t, d + 0.2, seg(w), 1, seg(d)), c.ceil, M(0, h + t / 2, 0), j);
+  add(new THREE.BoxGeometry(w + t * 2, h, t, seg(w), seg(h), 1), c.wall, M(0, h / 2, -d / 2 - t / 2), j);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(t, h, d, 1, seg(h), seg(d)), c.wall, M(s * (w / 2 + t / 2), h / 2, 0), j);
   // front wall with door gap
   const left = doorX - 0.8 - (-w / 2), right = w / 2 - (doorX + 0.8);
-  if (left > 0.01) parts.push(part(box(left, h, t), c.wall, M(-w / 2 + left / 2, h / 2, d / 2 + t / 2)));
-  if (right > 0.01) parts.push(part(box(right, h, t), c.wall, M(w / 2 - right / 2, h / 2, d / 2 + t / 2)));
-  parts.push(part(box(1.6, h - 2.3, t), c.wall, M(doorX, 2.3 + (h - 2.3) / 2, d / 2 + t / 2)));
-  parts.push(part(box(1.4, 2.25, 0.12), 0x2a1a10, M(doorX, 1.12, d / 2 + 0.1)));
-  // trims & beams
-  parts.push(part(box(w, 0.15, 0.1), c.trim, M(0, 0.075, -d / 2 + 0.05)));
-  if (style === 'wood' || style === 'stone') for (let x = -w / 2 + 1.5; x < w / 2; x += 2.5) parts.push(part(box(0.25, 0.3, d), c.trim, M(x, h - 0.15, 0)));
-  return solid(merge(parts), VC_MAT);
+  if (left > 0.01) add(box(left, h, t), c.wall, M(-w / 2 + left / 2, h / 2, d / 2 + t / 2));
+  if (right > 0.01) add(box(right, h, t), c.wall, M(w / 2 - right / 2, h / 2, d / 2 + t / 2));
+  add(box(1.6, h - 2.3, t), c.wall, M(doorX, 2.3 + (h - 2.3) / 2, d / 2 + t / 2));
+  add(box(1.5, 2.28, 0.1), [0x54402c, 'planks'], M(doorX, 1.14, d / 2 + 0.12));
+  for (const y of [0.5, 1.8]) add(box(1.3, 0.09, 0.04), [0x3c3a38, 'metal'], M(doorX, y, d / 2 + 0.06));
+  add(new THREE.TorusGeometry(0.07, 0.016, 6, 14), [0x8a8274, 'metal'], M(doorX + 0.5, 1.1, d / 2 + 0.03));
+  for (const s of [-1, 1]) add(box(0.16, 2.4, 0.2), c.trim, M(doorX + s * 0.82, 1.2, d / 2 + 0.02));
+  add(box(1.96, 0.2, 0.24), c.trim, M(doorX, 2.38, d / 2 + 0.02));
+
+  if (style === 'wood' || style === 'stone') {
+    for (let x = -w / 2 + 1.2; x < w / 2 - 0.3; x += (w - 2.4) / Math.max(1, Math.round((w - 2.4) / 1.7))) add(new THREE.BoxGeometry(0.22, 0.28, d, 1, 1, 8), c.trim, M(x, h - 0.14, 0), 0.008);
+    add(box(w, 0.16, 0.05), c.trim, M(0, 0.08, -d / 2 + 0.025)); for (const s of [-1, 1]) { add(box(0.05, 0.16, d), c.trim, M(s * (w / 2 - 0.025), 0.08, 0)); for (const z of [-1, 1]) add(box(0.22, h, 0.22), c.trim, M(s * (w / 2 - 0.08), h / 2, z * (d / 2 - 0.08))); }
+    if (style === 'wood') { // timber frame over the plaster, planked to waist height
+      for (const s of [-1, 1]) { add(box(0.04, 1.0, d - 0.3), [0x7a6246, 'planks'], M(s * (w / 2 - 0.02), 0.52, 0)); add(box(0.08, 0.1, d), c.trim, M(s * (w / 2 - 0.03), 1.05, 0)); for (let z = -d / 2 + 1.6; z < d / 2 - 1; z += 1.8) add(box(0.09, h - 1.05, 0.14), c.trim, M(s * (w / 2 - 0.03), 1.05 + (h - 1.05) / 2, z)); }
+      add(box(w - 0.3, 1.0, 0.04), [0x7a6246, 'planks'], M(0, 0.52, -d / 2 + 0.02)); add(box(w, 0.1, 0.08), c.trim, M(0, 1.05, -d / 2 + 0.03)); for (let x = -w / 2 + 1.6; x < w / 2 - 1; x += 1.8) add(box(0.14, h - 1.05, 0.09), c.trim, M(x, 1.05 + (h - 1.05) / 2, -d / 2 + 0.03));
+    }
+    for (const s of [-1, 1]) if (d > 4) { // a small window with evening light behind it
+      const z = d * 0.18; add(box(0.05, 0.75, 0.75), [0x7888a0, 'glow'], M(s * (w / 2 - 0.0), 1.75, z), 0, 0.35); for (const e of [-1, 1]) { add(box(0.12, 0.95, 0.1), c.trim, M(s * (w / 2 - 0.03), 1.75, z + e * 0.42)); add(box(0.14, 0.1, 0.94), c.trim, M(s * (w / 2 - 0.03), 1.75 + e * 0.42, z)); } add(box(0.08, 0.75, 0.04), c.trim, M(s * (w / 2 - 0.03), 1.75, z)); add(box(0.08, 0.04, 0.75), c.trim, M(s * (w / 2 - 0.03), 1.75, z));
+    }
+  } else if (style === 'temple' || style === 'crypt') { // ribs of bone spring from the walls and meet overhead
+    const n = Math.max(2, Math.round(d / 2.6)), low = style === 'crypt';
+    for (let i = 0; i <= n; i++) { const z = -d / 2 + 0.15 + (i / n) * (d - 0.3); for (const s of [-1, 1]) { add(tube([[s * (w / 2 - 0.08), 0, z], [s * (w / 2 - 0.05), h * 0.55, z], [s * w * 0.4, h * 0.86, z], [s * 0.1, h - 0.04, z]], (u) => (low ? 0.13 : 0.19) * (1 - u * 0.45), 12, 9), [0xd8cdb2, 'bone'], M(), 0.006); add(lathe([[0.001, 0], [0.3, 0], [0.3, 0.12], [0.2, 0.3], [0.001, 0.3]], 14), [0xa89c80, 'rock'], M(s * (w / 2 - 0.1), 0, z)); } }
+    add(cyl(0.12, 0.12, d, 10), [0xd8cdb2, 'bone'], M(0, h - 0.06, 0, Math.PI / 2, 0, 0));
+    if (!low) { add(cyl(1.15, 1.15, 0.08, 32), [0xb87828, 'glow'], M(0, h * 0.62, -d / 2 + 0.03, Math.PI / 2, 0, 0), 0, 0.55); add(new THREE.TorusGeometry(1.15, 0.1, 8, 32), [0xd8cdb2, 'bone'], M(0, h * 0.62, -d / 2 + 0.05)); for (let i = 0; i < 6; i++) add(box(0.06, 2.3, 0.07), [0xd8cdb2, 'bone'], M(0, h * 0.62, -d / 2 + 0.06, 0, 0, (i / 6) * Math.PI)); for (const s of [-1, 1]) add(box(0.9, h * 0.5, 0.03), [0x7a2a24, 'cloth'], M(s * w * 0.3, h * 0.52, -d / 2 + 0.05)); }
+  } else if (style === 'tent') {
+    for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) add(tube([[x * (w / 2 - 0.1), 0, z * (d / 2 - 0.1)], [x * (w / 2 - 0.35), h * 0.6, z * (d / 2 - 0.35)], [x * 0.2, h - 0.05, z * 0.2]], () => 0.06, 10, 8), c.trim, M());
+    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) add(new THREE.CylinderGeometry(0.5, 0.42, h, 14, 4, true, s > 0 ? Math.PI : 0, Math.PI), [i % 2 ? 0x6a5a84 : 0x8a78a0, 'cloth'], M(s * (w / 2 + 0.12), h / 2, -d / 2 + (i + 0.5) * d / 4, 0, 0, 0, 0.5, 1, d / 4), 0.02);
+    for (let i = 0; i < 9; i++) { const a = (i / 9) * TAU, x = Math.sin(a) * w * 0.32, z = Math.cos(a) * d * 0.32, l = 0.4 + (i % 3) * 0.22; add(cyl(0.004, 0.004, l, 3), [0xb0a080, 'cloth'], M(x, h - l / 2, z)); add(hemi(0.05, 10, 5), [i % 2 ? 0x58d8b8 : 0xc890e0, 'glow'], M(x, h - l, z)); }
+  }
+  return solid(merge(parts));
 }
 
 export function furnitureModel(kind: FurnitureKind): { mesh: THREE.Object3D; size: [number, number] | null; light?: number } {
-  const p: THREE.BufferGeometry[] = [];
+  const p: THREE.BufferGeometry[] = [], r = new Rng(hashString(kind));
+  const add = (g: THREE.BufferGeometry, c: number, m: THREE.Matrix4, s: SurfaceName, j = 0) => p.push(part(g, c, m, j, 1 + p.length, s));
+  const OAK = 0x765638, DARK = 0x4e3826, IRON = 0x4a484a;
+  const books = (x0: number, x1: number, y: number, z: number) => { for (let x = x0; x < x1 - 0.03;) { const w = r.range(0.025, 0.06), h = r.range(0.2, 0.31), lean = r.chance(0.12) ? 0.16 : 0; add(box(w - 0.004, h, r.range(0.17, 0.23)), r.pick([0x6e2a24, 0x2e4668, 0x6a5a30, 0x2e5a3c, 0x4e3458, 0x5a4634]), M(x + w / 2 + lean * 0.1, y + h / 2, z, 0, 0, -lean), 'cloth'); add(box(w - 0.002, 0.012, 0.004), 0xb09450, M(x + w / 2 + lean * 0.1, y + h * 0.8, z + 0.118, 0, 0, -lean), 'metal'); x += w + (lean ? 0.03 : 0); if (r.chance(0.07)) x += 0.08; } };
+  const candle = (x: number, y: number, z: number, h: number) => { add(cyl(0.022, 0.027, h, 10), 0xe0d4b4, M(x, y + h / 2, z), 'skin'); add(cyl(0.05, 0.055, 0.012, 12), 0x8a7440, M(x, y + 0.006, z), 'metal'); add(lathe([[0.001, 0], [0.011, 0.012], [0.007, 0.032], [0.001, 0.055]], 8), 0xffb850, M(x, y + h + 0.008, z), 'glow'); };
+  const flames = (x: number, y: number, z: number, s: number) => { for (let i = 0; i < 7; i++) { const a = (i / 7) * TAU, k = i ? r.range(0.5, 0.8) : 1; add(tube([[x + (i ? Math.sin(a) * 0.13 * s : 0), y, z + (i ? Math.cos(a) * 0.09 * s : 0)], [x + Math.sin(a + 1) * 0.07 * s, y + 0.2 * s * k, z + Math.cos(a + 1) * 0.05 * s], [x + Math.sin(a) * 0.04 * s, y + 0.46 * s * k, z]], (t) => 0.075 * s * k * Math.sin(Math.min(1, 0.35 + t) * Math.PI) + 0.002, 7, 7), i % 3 === 0 ? 0xffc050 : 0xff7420, M(), 'glow'); } };
   let size: [number, number] | null = null;
   let light: number | undefined;
-  let basic = false;
   switch (kind) {
-    case 'bed': p.push(part(box(1.1, 0.4, 2.1), 0x5a4030, M(0, 0.2, 0)), part(box(1.0, 0.15, 1.9), 0xb8a890, M(0, 0.45, 0.05)), part(box(0.7, 0.12, 0.4), 0xe0d8c8, M(0, 0.55, -0.75)), part(box(1.02, 0.1, 1.2), 0x6a3a3a, M(0, 0.53, 0.4))); size = [1.1, 2.1]; break;
-    case 'table': p.push(part(box(1.6, 0.08, 1.0), 0x6a4a30, M(0, 0.78, 0))); for (const sx of [-1, 1]) for (const sz of [-1, 1]) p.push(part(box(0.08, 0.78, 0.08), 0x5a3a28, M(sx * 0.7, 0.39, sz * 0.42))); size = [1.6, 1.0]; break;
-    case 'chair': p.push(part(box(0.45, 0.06, 0.45), 0x6a4a30, M(0, 0.45, 0)), part(box(0.45, 0.5, 0.06), 0x6a4a30, M(0, 0.72, -0.2))); for (const sx of [-1, 1]) for (const sz of [-1, 1]) p.push(part(box(0.05, 0.45, 0.05), 0x5a3a28, M(sx * 0.19, 0.22, sz * 0.19))); break;
-    case 'shelf': p.push(part(box(1.6, 2.0, 0.4), 0x5a4030, M(0, 1.0, 0))); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) p.push(part(box(0.18, 0.25, 0.18), [0x8a4040, 0x40608a, 0xb0a060, 0x60a070][(i + j) % 4], M(-0.55 + j * 0.36, 0.35 + i * 0.48, 0.1))); size = [1.6, 0.4]; break;
-    case 'bookcase': p.push(part(box(1.6, 2.4, 0.4), 0x4a3020, M(0, 1.2, 0))); for (let i = 0; i < 4; i++) for (let j = 0; j < 8; j++) p.push(part(box(0.15, 0.4, 0.3), [0x8a3030, 0x30508a, 0x6a5a30, 0x306a40, 0x5a3a6a][(i * 3 + j) % 5], M(-0.62 + j * 0.18, 0.4 + i * 0.55, 0.06))); size = [1.6, 0.4]; break;
-    case 'barrel': p.push(part(cyl(0.38, 0.38, 0.95, 8), 0x7a5a38, M(0, 0.47, 0)), part(cyl(0.4, 0.4, 0.06, 8), 0x3a3a3a, M(0, 0.2, 0)), part(cyl(0.4, 0.4, 0.06, 8), 0x3a3a3a, M(0, 0.75, 0))); size = [0.8, 0.8]; break;
-    case 'crate': p.push(part(box(0.8, 0.8, 0.8), 0x8a6a40, M(0, 0.4, 0)), part(box(0.84, 0.1, 0.84), 0x5a4028, M(0, 0.4, 0))); size = [0.8, 0.8]; break;
-    case 'chest': p.push(part(box(1.0, 0.55, 0.6), 0x6a4428, M(0, 0.28, 0)), part(box(1.02, 0.2, 0.62), 0x5a3820, M(0, 0.62, 0)), part(box(0.15, 0.18, 0.05), 0xc0a040, M(0, 0.48, 0.32))); size = [1.0, 0.6]; break;
-    case 'counter': p.push(part(box(3.0, 1.0, 0.7), 0x5a3c28, M(0, 0.5, 0)), part(box(3.1, 0.08, 0.8), 0x7a5a38, M(0, 1.02, 0))); size = [3.0, 0.7]; break;
-    case 'hearth': p.push(part(box(1.6, 1.0, 0.9), 0x6a6460, M(0, 0.5, 0), 0.04, 5), part(box(1.0, 0.6, 0.5), 0x1a1210, M(0, 0.4, 0.25)), part(box(0.8, 2.2, 0.6), 0x6a6460, M(0, 2.0, -0.1))); size = [1.6, 0.9]; light = 0xff7020; break;
-    case 'altar': p.push(part(box(2.0, 1.0, 1.0), 0xd8d0b8, M(0, 0.5, 0)), part(box(2.2, 0.12, 1.2), 0xb0a080, M(0, 1.06, 0)), part(ico(0.25), 0xff5050, M(0, 1.35, 0))); size = [2.0, 1.0]; break;
-    case 'rug': p.push(part(box(2.4, 0.02, 1.6), 0x7a3a30, M(0, 0.01, 0)), part(box(2.0, 0.025, 1.2), 0xa86a40, M(0, 0.015, 0))); break;
-    case 'candles': for (let i = 0; i < 4; i++) { const x = (i - 1.5) * 0.12, h = 0.15 + (i % 2) * 0.1; p.push(part(cyl(0.03, 0.03, h, 5), 0xf0e8d0, M(x, 0.8 + h / 2, (i % 2) * 0.08))); p.push(part(sph(0.025, 4, 3), 0xffd060, M(x, 0.8 + h + 0.03, (i % 2) * 0.08))); } light = 0xffc060; break;
-    case 'pillar': p.push(part(cyl(0.45, 0.5, 9, 8), 0xc8bca0, M(0, 4.5, 0)), part(box(1.2, 0.4, 1.2), 0xb0a488, M(0, 0.2, 0))); size = [1.0, 1.0]; break;
-    case 'anvil': p.push(part(box(0.5, 0.5, 0.4), 0x5a4a3a, M(0, 0.25, 0)), part(box(0.9, 0.25, 0.35), 0x3a3a40, M(0, 0.62, 0)), part(cone(0.15, 0.4, 4), 0x3a3a40, M(0.55, 0.62, 0, 0, 0, Math.PI / 2))); size = [0.9, 0.5]; break;
-    case 'alembic': p.push(part(sph(0.15, 6, 4), 0x80d0c0, M(-0.2, 0.95, 0)), part(cyl(0.02, 0.02, 0.4, 4), 0xc0c0c0, M(0, 1.05, 0, 0, 0, 1.0)), part(cyl(0.1, 0.12, 0.25, 6), 0x80a0d0, M(0.25, 0.92, 0))); basic = false; break;
-    case 'netpile': p.push(part(ico(0.7, 0), 0x8a8a70, M(0, 0.25, 0, 0, 0, 0, 1.4, 0.4, 1.2), 0.1, 3), part(ico(0.3, 0), 0x6a5a40, M(0.5, 0.3, 0.3, 0, 0, 0, 1, 0.6, 1))); break;
-    case 'bones': p.push(part(sph(0.18, 6, 4), 0xe8e0c8, M(0, 0.18, 0)), part(cyl(0.04, 0.04, 0.6, 4), 0xe0d8c0, M(0.3, 0.05, 0.1, 0, 0.4, Math.PI / 2)), part(cyl(0.04, 0.04, 0.5, 4), 0xe0d8c0, M(-0.25, 0.05, -0.1, 0, -0.6, Math.PI / 2))); break;
-    case 'sarcophagus': p.push(part(box(1.0, 0.9, 2.2), 0x8a8478, M(0, 0.45, 0), 0.03, 9), part(box(1.1, 0.15, 2.3), 0x9a9488, M(0, 0.97, 0))); size = [1.0, 2.2]; break;
-    case 'pew': p.push(part(box(2.2, 0.08, 0.45), 0x5a3c28, M(0, 0.45, 0)), part(box(2.2, 0.6, 0.06), 0x5a3c28, M(0, 0.75, 0.2)), part(box(0.06, 0.45, 0.4), 0x4a3020, M(-1.0, 0.22, 0)), part(box(0.06, 0.45, 0.4), 0x4a3020, M(1.0, 0.22, 0))); size = [2.2, 0.5]; break;
-    case 'brazier': p.push(part(cyl(0.45, 0.25, 0.4, 7), 0x3a3434, M(0, 0.9, 0)), part(cyl(0.06, 0.08, 0.8, 5), 0x3a3434, M(0, 0.4, 0)), part(ico(0.32, 0), 0xffa040, M(0, 1.15, 0))); size = [0.8, 0.8]; light = 0xff9030; break;
-    case 'urn': p.push(part(sph(0.35, 7, 5), 0x8a6a50, M(0, 0.4, 0, 0, 0, 0, 1, 1.2, 1)), part(cyl(0.18, 0.25, 0.2, 7), 0x7a5a40, M(0, 0.85, 0))); size = [0.6, 0.6]; break;
+    case 'bed': {
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) add(lathe([[0.001, 0], [0.045, 0], [0.04, 0.3], [0.05, 0.36], [0.036, 0.42], [0.036, sz < 0 ? 0.98 : 0.6], [0.055, sz < 0 ? 1.03 : 0.65], [0.001, sz < 0 ? 1.08 : 0.7]], 12), DARK, M(sx * 0.5, 0, sz * 1.0), 'wood');
+      add(box(1.0, 0.55, 0.05), OAK, M(0, 0.62, -1.0), 'planks'); add(box(1.0, 0.26, 0.05), OAK, M(0, 0.38, 1.0), 'planks'); for (const s of [-1, 1]) add(box(0.05, 0.2, 2.0), DARK, M(s * 0.5, 0.3, 0), 'wood');
+      const mat = new THREE.BoxGeometry(0.98, 0.18, 1.92, 6, 2, 10); add(mat, 0xc8baa0, M(0, 0.42, 0), 'cloth', 0.012);
+      const quilt = new THREE.BoxGeometry(1.08, 0.12, 1.3, 12, 2, 14), qp = quilt.attributes.position as THREE.BufferAttribute; for (let i = 0; i < qp.count; i++) { const x = qp.getX(i), y = qp.getY(i), z = qp.getZ(i); qp.setXYZ(i, x, y + 0.012 * Math.sin(x * 12) * Math.sin(z * 9) - (Math.abs(x) > 0.5 ? 0.12 : 0), z); }
+      add(quilt, 0x70382f, M(0, 0.53, 0.32), 'cloth', 0.006); add(box(1.06, 0.06, 0.18), 0xd8ccb0, M(0, 0.575, -0.36), 'cloth', 0.006); add(sph(0.3, 18, 10), 0xddd2ba, M(0, 0.57, -0.72, 0.1, 0, 0, 1.15, 0.3, 0.6), 'cloth', 0.006);
+      size = [1.1, 2.1]; break;
+    }
+    case 'table':
+      for (let i = 0; i < 4; i++) add(box(1.62, 0.055, 0.245), OAK, M(0, 0.775, -0.375 + i * 0.25), 'wood', 0.004);
+      for (const s of [-1, 1]) { for (const z of [-1, 1]) { add(tube([[s * 0.66, 0.75, z * 0.36], [s * 0.7, 0.02, z * 0.43]], () => 0.045, 4, 8), DARK, M(), 'wood'); } add(box(0.07, 0.08, 0.84), DARK, M(s * 0.68, 0.7, 0), 'wood'); add(box(0.05, 0.06, 0.8), DARK, M(s * 0.69, 0.22, 0), 'wood'); }
+      add(box(1.36, 0.06, 0.05), DARK, M(0, 0.22, 0), 'wood'); size = [1.6, 1.0]; break;
+    case 'chair':
+      add(box(0.45, 0.045, 0.43), OAK, M(0, 0.45, 0), 'wood', 0.003);
+      for (const s of [-1, 1]) { add(tube([[s * 0.19, 0.45, 0.17], [s * 0.21, 0, 0.2]], () => 0.022, 3, 8), DARK, M(), 'wood'); add(tube([[s * 0.21, 0, -0.22], [s * 0.19, 0.45, -0.19], [s * 0.2, 1.0, -0.27]], () => 0.023, 7, 8), DARK, M(), 'wood'); add(box(0.03, 0.03, 0.38), DARK, M(s * 0.2, 0.2, -0.01), 'wood'); }
+      for (const y of [0.68, 0.82, 0.94]) add(tube([[-0.2, y, -0.225 - (y - 0.45) * 0.1], [0, y, -0.265 - (y - 0.45) * 0.1], [0.2, y, -0.225 - (y - 0.45) * 0.1]], () => 0.032, 6, 6, 0.35), OAK, M(), 'wood'); break;
+    case 'shelf':
+    case 'bookcase': {
+      const H = kind === 'shelf' ? 2.0 : 2.4, n = kind === 'shelf' ? 4 : 5;
+      add(box(1.6, H, 0.03), DARK, M(0, H / 2, -0.18), 'planks'); for (const s of [-1, 1]) add(box(0.05, H, 0.4), OAK, M(s * 0.78, H / 2, 0), 'wood'); add(box(1.72, 0.07, 0.46), OAK, M(0, H, 0.01), 'wood'); add(box(1.64, 0.12, 0.42), DARK, M(0, 0.06, 0), 'wood');
+      for (let i = 0; i < n; i++) { const y = 0.13 + (i / n) * (H - 0.16); add(box(1.52, 0.035, 0.37), OAK, M(0, y, 0), 'wood'); if (kind === 'bookcase') books(-0.74, 0.74, y + 0.018, 0.03); else for (let k = 0; k < 5; k++) { const x = -0.6 + k * 0.3 + r.range(-0.04, 0.04), s = r.range(0.75, 1.1), t = r.int(0, 3); if (t === 0) add(lathe([[0.001, 0], [0.06, 0], [0.085, 0.07], [0.07, 0.15], [0.035, 0.18], [0.045, 0.2]], 14), r.pick([0x7a4a34, 0x8a7a5a, 0x4a5a5a]), M(x, y + 0.018, 0.02, 0, 0, 0, s, s, s), 'plaster'); else if (t === 1) { add(lathe([[0.001, 0], [0.05, 0], [0.055, 0.1], [0.02, 0.15], [0.02, 0.2]], 12), r.pick([0x3a6a5a, 0x6a3a4a, 0x3a4a7a]), M(x, y + 0.018, 0.02, 0, 0, 0, s, s, s), 'crystal'); add(cyl(0.018, 0.015, 0.03, 8), 0x9a7a50, M(x, y + 0.02 + 0.21 * s, 0.02), 'wood'); } else if (t === 2) books(x - 0.1, x + 0.12, y + 0.018, 0.03); else add(box(0.18, 0.13, 0.2), OAK, M(x, y + 0.085, 0.0, 0, 0.2, 0), 'planks'); } }
+      size = [1.6, 0.4]; break;
+    }
+    case 'barrel': {
+      const prof: [number, number][] = [[0.3, 0], [0.355, 0.2], [0.385, 0.475], [0.355, 0.75], [0.3, 0.95]]; add(lathe(prof, 22), 0x7c5c3c, M(), 'planks'); add(cyl(0.29, 0.29, 0.02, 20), 0x6a4e34, M(0, 0.93, 0), 'planks');
+      for (const [y, R] of [[0.07, 0.323], [0.27, 0.37], [0.68, 0.37], [0.88, 0.323]]) add(new THREE.CylinderGeometry(R + 0.004, R + 0.004, 0.05, 24), IRON, M(0, y, 0), 'metal'); size = [0.8, 0.8]; break;
+    }
+    case 'crate':
+      add(box(0.74, 0.74, 0.74), 0x8c6c46, M(0, 0.4, 0), 'planks'); for (const a of [-1, 1]) for (const b of [-1, 1]) { add(box(0.8, 0.09, 0.09), 0x6a4e32, M(0, 0.4 + a * 0.36, b * 0.36), 'wood'); add(box(0.09, 0.8, 0.09), 0x6a4e32, M(a * 0.36, 0.4, b * 0.36), 'wood'); add(box(0.09, 0.09, 0.8), 0x6a4e32, M(a * 0.36, 0.4 + b * 0.36, 0), 'wood'); }
+      for (const s of [-1, 1]) add(box(0.07, 0.92, 0.03), 0x6a4e32, M(0, 0.4, s * 0.375, 0, 0, 0.78), 'wood'); size = [0.8, 0.8]; break;
+    case 'chest':
+      add(box(0.98, 0.42, 0.58), 0x70482c, M(0, 0.23, 0), 'planks'); add(new THREE.CylinderGeometry(0.29, 0.29, 0.98, 20, 1, false, 0, Math.PI), 0x64402a, M(0, 0.45, 0, 0, 0, Math.PI / 2, 0.8, 1, 1), 'planks');
+      for (const x of [-0.36, 0, 0.36]) { add(box(0.06, 0.44, 0.605), IRON, M(x, 0.23, 0), 'metal'); add(new THREE.CylinderGeometry(0.298, 0.298, 0.06, 20, 1, false, 0, Math.PI), IRON, M(x, 0.45, 0, 0, 0, Math.PI / 2, 0.82, 1, 1.01), 'metal'); }
+      add(box(0.15, 0.17, 0.03), 0xb08c40, M(0, 0.42, 0.31), 'metal'); add(cyl(0.018, 0.018, 0.035, 8), 0x14100c, M(0, 0.42, 0.315, Math.PI / 2, 0, 0), 'plain'); for (const s of [-1, 1]) add(new THREE.TorusGeometry(0.07, 0.013, 6, 14), IRON, M(s * 0.5, 0.3, 0, 0, Math.PI / 2, 0), 'metal'); size = [1.0, 0.6]; break;
+    case 'counter':
+      add(box(2.96, 0.98, 0.6), 0x6a4c34, M(0, 0.49, 0), 'planks'); add(box(3.12, 0.07, 0.82), OAK, M(0, 1.02, 0), 'wood'); for (let i = 0; i < 5; i++) add(box(0.09, 0.94, 0.06), DARK, M(-1.44 + i * 0.72, 0.5, 0.31), 'wood'); add(box(3.0, 0.1, 0.66), DARK, M(0, 0.05, 0), 'wood');
+      for (const x of [-1.1, -0.92, 0.8]) { add(lathe([[0.001, 0], [0.045, 0], [0.052, 0.12], [0.044, 0.125], [0.04, 0.02]], 14), 0x8e8478, M(x, 1.055, 0.1), 'metal'); add(new THREE.TorusGeometry(0.035, 0.008, 5, 12), 0x8e8478, M(x + 0.065, 1.12, 0.1), 'metal'); } size = [3.0, 0.7]; break;
+    case 'hearth': {
+      for (const s of [-1, 1]) for (let y = 0; y < 3; y++) add(boulderGeo(0.27, 2, y * 3 + s), r.pick([0x7a746a, 0x6c665c, 0x88816f]), M(s * 0.62, 0.2 + y * 0.36, 0.02, 0, y, 0, 0.85, 0.75, 1.55), 'rock');
+      for (let i = 0; i < 5; i++) add(boulderGeo(0.22, 2, i + 20), r.pick([0x7a746a, 0x6c665c]), M(-0.62 + i * 0.31, 1.17, 0.1, 0, i, 0, 0.85, 0.75, 1.35), 'rock');
+      add(box(1.72, 0.09, 0.98), DARK, M(0, 1.34, 0), 'wood'); add(box(1.0, 1.9, 0.62), 0x847d70, M(0, 2.3, -0.12), 'masonry'); add(box(1.1, 1.1, 0.1), 0x120e0c, M(0, 0.6, -0.36), 'rock'); add(box(1.5, 0.07, 1.0), 0x5c574e, M(0, 0.03, 0.05), 'rock');
+      for (let i = 0; i < 4; i++) add(cyl(0.05, 0.06, 0.62, 8), 0x2e2018, M(0, 0.13 + (i > 1 ? 0.1 : 0), 0.02, Math.PI / 2, 0, i * 0.8 - 1.2), 'wood'); for (let i = 0; i < 9; i++) add(boulderGeo(0.05, 1, i), 0xff5a18, M(r.range(-0.26, 0.26), 0.09, r.range(-0.14, 0.18)), 'glow'); flames(0, 0.14, 0.02, 1);
+      add(lathe([[0.001, 0], [0.1, 0.01], [0.15, 0.1], [0.12, 0.2], [0.135, 0.22]], 16), 0x2c2a2a, M(0.1, 0.66, 0.05), 'metal'); add(cyl(0.006, 0.006, 0.4, 4), IRON, M(0.1, 1.0, 0.05), 'metal'); candle(-0.6, 1.385, 0.2, 0.14); add(lathe([[0.001, 0], [0.05, 0], [0.07, 0.08], [0.03, 0.15]], 12), 0x7a4a34, M(0.55, 1.385, 0.15), 'plaster');
+      size = [1.6, 0.9]; light = 0xff7020; break;
+    }
+    case 'altar':
+      add(box(2.2, 0.16, 1.2), 0x9a8e74, M(0, 0.08, 0), 'rock'); add(box(1.7, 0.86, 0.76), 0xc8bc9e, M(0, 0.56, 0), 'masonry'); add(box(2.16, 0.11, 1.14), 0xd2c7aa, M(0, 1.05, 0), 'bone'); for (const s of [-1, 1]) add(tube([[s * 0.98, 0.1, 0.42], [s * 1.02, 0.6, 0.5], [s * 0.86, 1.02, 0.44]], (t) => 0.09 * (1 - t * 0.3), 8, 9), 0xddd3ba, M(), 'bone');
+      add(box(0.62, 0.012, 1.16), 0x7a2a24, M(0, 1.112, 0), 'cloth'); add(box(0.62, 0.5, 0.012), 0x7a2a24, M(0, 0.86, 0.58), 'cloth'); add(lathe([[0.001, 0], [0.1, 0], [0.03, 0.06], [0.03, 0.14], [0.13, 0.22], [0.14, 0.26]], 18), 0xb08c40, M(0, 1.118, 0), 'metal'); add(ico(0.13, 2), 0xff4038, M(0, 1.42, 0), 'glow'); for (const s of [-1, 1]) for (let i = 0; i < 3; i++) candle(s * (0.55 + i * 0.14), 1.105, 0.1 - i * 0.12, 0.12 + ((i * 2) % 3) * 0.07); size = [2.0, 1.0]; break;
+    case 'rug':
+      add(box(2.4, 0.014, 1.6), 0x6e342c, M(0, 0.01, 0), 'cloth'); add(box(2.16, 0.016, 1.36), 0xa07a48, M(0, 0.011, 0), 'cloth'); add(box(2.08, 0.018, 1.28), 0x53302e, M(0, 0.012, 0), 'cloth');
+      for (let i = 0; i < 5; i++) { add(box(0.26, 0.021, 0.26), 0xa8804a, M(-0.8 + i * 0.4, 0.013, 0, 0, Math.PI / 4, 0), 'cloth'); add(box(0.13, 0.024, 0.13), 0x2e4a50, M(-0.8 + i * 0.4, 0.014, 0, 0, Math.PI / 4, 0), 'cloth'); for (const s of [-1, 1]) add(box(0.12, 0.021, 0.12), 0x8a4a38, M(-0.8 + i * 0.4, 0.013, s * 0.45, 0, Math.PI / 4, 0), 'cloth'); }
+      for (const s of [-1, 1]) for (let i = 0; i < 26; i++) add(box(0.07, 0.008, 0.014), 0xc8b088, M(s * 1.23, 0.006, -0.77 + i * 0.0616, 0, r.range(-0.3, 0.3), 0), 'cloth'); break;
+    case 'candles': for (let i = 0; i < 5; i++) candle((i - 2) * 0.11, 0.8, (i % 2) * 0.09 - 0.03, 0.09 + ((i * 2) % 5) * 0.035); light = 0xffc060; break;
+    case 'pillar':
+      add(lathe([[0.48, 0], [0.42, 0.5], [0.37, 4], [0.4, 8.6], [0.5, 9]], 22), 0xc8bca0, M(), 'bone', 0.01); add(lathe([[0.001, 0], [0.68, 0], [0.7, 0.16], [0.58, 0.24], [0.6, 0.36], [0.44, 0.5]], 22), 0xa89c80, M(), 'rock'); for (let i = 0; i < 6; i++) add(new THREE.TorusGeometry(0.41 - 0.01 * i, 0.055, 7, 22), 0xd4c9ae, M(0, 0.95 + i * 1.3, 0, Math.PI / 2, 0, 0), 'bone', 0.006); size = [1.0, 1.0]; break;
+    case 'anvil': {
+      add(lathe([[0.001, 0], [0.27, 0], [0.25, 0.46], [0.001, 0.46]], 16), 0x5e4732, M(), 'wood', 0.01); add(new THREE.TorusGeometry(0.262, 0.012, 5, 20), IRON, M(0, 0.38, 0, Math.PI / 2, 0, 0), 'metal'); add(box(0.4, 0.07, 0.28), 0x46464c, M(0, 0.5, 0), 'metal'); add(box(0.22, 0.12, 0.18), 0x46464c, M(0, 0.58, 0), 'metal'); add(box(0.62, 0.14, 0.24), 0x54545c, M(-0.06, 0.7, 0), 'metal'); add(cone(0.095, 0.36, 14), 0x54545c, M(0.42, 0.72, 0, 0, 0, -Math.PI / 2), 'metal');
+      add(cyl(0.018, 0.018, 0.34, 8), OAK, M(-0.1, 0.8, 0.02, Math.PI / 2, 0, 0.4), 'wood'); add(box(0.08, 0.07, 0.15), 0x5c5c64, M(-0.17, 0.805, -0.13, 0, 0.4, 0), 'metal'); size = [0.9, 0.5]; break;
+    }
+    case 'alembic':
+      add(lathe([[0.001, 0], [0.09, 0.01], [0.135, 0.1], [0.09, 0.19], [0.032, 0.25], [0.032, 0.34]], 18), 0x4a9a8a, M(-0.2, 0.84, 0), 'crystal'); add(tube([[-0.2, 1.17, 0], [-0.1, 1.24, 0], [0.08, 1.14, 0], [0.24, 1.0, 0]], (t) => 0.026 - 0.012 * t, 10, 9), 0xa87a48, M(), 'metal'); add(lathe([[0.001, 0], [0.09, 0], [0.095, 0.05], [0.035, 0.13], [0.03, 0.19], [0.04, 0.2]], 16), 0x5a78b0, M(0.25, 0.8, 0), 'crystal'); for (let i = 0; i < 3; i++) { const a = (i / 3) * TAU; add(cyl(0.007, 0.007, 0.12, 5), IRON, M(-0.2 + Math.sin(a) * 0.09, 0.81, Math.cos(a) * 0.09), 'metal'); }
+      add(lathe([[0.001, 0], [0.04, 0], [0.045, 0.04], [0.015, 0.05]], 12), 0x8a7440, M(-0.2, 0.755, 0), 'metal'); add(lathe([[0.001, 0], [0.01, 0.01], [0.001, 0.045]], 7), 0x60a0ff, M(-0.2, 0.8, 0), 'glow'); break;
+    case 'netpile':
+      add(sph(0.7, 20, 10), 0x7c7860, M(0, 0.08, 0, 0, 0, 0, 1.3, 0.42, 1.1), 'cloth', 0.05); for (let i = 0; i < 16; i++) { const a = r.range(0, TAU), d = r.range(0.2, 0.75); add(tube([[Math.sin(a) * d * 1.2, 0.36 - d * 0.32, Math.cos(a) * d], [Math.sin(a + 0.5) * d * 1.3, 0.4 - d * 0.34, Math.cos(a + 0.5) * d], [Math.sin(a + 1) * d * 1.2, 0.36 - d * 0.34, Math.cos(a + 1) * d]], () => 0.014, 7, 5), 0xa09a78, M(), 'cloth'); }
+      for (let i = 0; i < 5; i++) add(sph(0.075, 10, 8), i % 2 ? 0x8a4030 : 0x9a7a4a, M(r.range(-0.7, 0.7), 0.2, r.range(-0.6, 0.6)), 'wood'); break;
+    case 'bones': {
+      add(sph(0.12, 16, 12), 0xd8ceb4, M(0, 0.13, -0.02, 0, 0, 0, 0.88, 1, 1.12), 'bone'); add(box(0.11, 0.06, 0.09), 0xd0c5a8, M(0, 0.04, 0.09), 'bone', 0.006); for (const s of [-1, 1]) add(sph(0.03, 9, 7), 0x100c0a, M(s * 0.045, 0.13, 0.095, 0, 0, 0, 1, 1, 0.6), 'plain'); add(cone(0.014, 0.035, 4), 0x100c0a, M(0, 0.092, 0.115), 'plain');
+      for (let i = 0; i < 6; i++) { const a = r.range(0, TAU), x = r.range(-0.5, 0.5), z = r.range(-0.45, 0.45), l = r.range(0.18, 0.3), dx = Math.sin(a) * l, dz = Math.cos(a) * l; add(tube([[x - dx, 0.03, z - dz], [x, 0.045, z], [x + dx, 0.03, z + dz]], (t) => 0.017 + 0.014 * Math.pow(Math.abs(t - 0.5) * 2, 4), 9, 7), 0xd8ceb4, M(), 'bone'); } for (let i = 0; i < 5; i++) add(tube([[-0.42 + i * 0.075, 0.01, -0.3], [-0.42 + i * 0.075, 0.19, -0.23], [-0.4 + i * 0.075, 0.13, -0.05]], (t) => 0.012 * (1 - t * 0.5), 8, 6), 0xd8ceb4, M(), 'bone'); break;
+    }
+    case 'sarcophagus': {
+      add(box(1.1, 0.14, 2.3), 0x7a7468, M(0, 0.07, 0), 'rock'); add(box(0.94, 0.72, 2.12), 0x8e8779, M(0, 0.48, 0), 'masonry'); add(box(1.08, 0.12, 2.26), 0x9a9384, M(0, 0.9, 0), 'rock', 0.004);
+      add(sph(0.15, 16, 12), 0xaaa292, M(0, 1.02, -0.78, 0, 0, 0, 0.9, 0.75, 1.1), 'rock'); add(sph(0.3, 18, 12), 0xaaa292, M(0, 0.98, -0.35, 0, 0, 0, 0.95, 0.5, 1.3), 'rock'); add(sph(0.26, 18, 12), 0xaaa292, M(0, 0.96, 0.38, 0, 0, 0, 0.85, 0.45, 2.4), 'rock'); for (const s of [-1, 1]) add(tube([[s * 0.28, 1.05, -0.5], [s * 0.3, 1.08, -0.2], [s * 0.04, 1.14, -0.18]], () => 0.05, 8, 8), 0xaaa292, M(), 'rock'); size = [1.0, 2.2]; break;
+    }
+    case 'pew':
+      add(box(2.2, 0.055, 0.42), OAK, M(0, 0.45, 0), 'wood'); add(box(2.2, 0.5, 0.045), OAK, M(0, 0.76, 0.22, 0.12, 0, 0), 'planks'); add(box(2.26, 0.07, 0.08), DARK, M(0, 1.02, 0.25), 'wood'); for (const x of [-1.05, 0, 1.05]) { add(box(0.06, 0.45, 0.4), DARK, M(x, 0.22, 0), 'wood'); add(box(0.06, 0.6, 0.09), DARK, M(x, 0.74, 0.23, 0.12), 'wood'); } size = [2.2, 0.5]; break;
+    case 'brazier':
+      add(lathe([[0.001, -0.02], [0.2, 0], [0.4, 0.16], [0.46, 0.32], [0.42, 0.32], [0.34, 0.18], [0.001, 0.14]], 20), 0x3e3836, M(0, 0.72, 0), 'metal'); for (let i = 0; i < 3; i++) { const a = (i / 3) * TAU; add(tube([[Math.sin(a) * 0.38, 0.95, Math.cos(a) * 0.38], [Math.sin(a) * 0.15, 0.45, Math.cos(a) * 0.15], [Math.sin(a) * 0.4, 0, Math.cos(a) * 0.4]], () => 0.026, 9, 7), 0x3e3836, M(), 'metal'); } add(new THREE.TorusGeometry(0.17, 0.016, 5, 18), 0x3e3836, M(0, 0.45, 0, Math.PI / 2, 0, 0), 'metal');
+      for (let i = 0; i < 14; i++) { const a = r.range(0, TAU), d = r.range(0, 0.3); add(boulderGeo(0.07, 1, i), i % 3 ? 0xff5a18 : 0x2a1c16, M(Math.sin(a) * d, 0.95 + (0.3 - d) * 0.15, Math.cos(a) * d), i % 3 ? 'glow' : 'rock'); } flames(0, 0.96, 0, 1.25); size = [0.8, 0.8]; light = 0xff9030; break;
+    case 'urn':
+      add(lathe([[0.001, 0], [0.15, 0], [0.17, 0.04], [0.3, 0.32], [0.31, 0.46], [0.2, 0.68], [0.15, 0.74], [0.19, 0.82], [0.2, 0.84], [0.13, 0.84]], 22), 0x86634a, M(), 'plaster', 0.004); add(new THREE.TorusGeometry(0.308, 0.014, 5, 26), 0x4a3428, M(0, 0.42, 0, Math.PI / 2, 0, 0), 'plaster'); add(lathe([[0.001, 0], [0.18, 0], [0.12, 0.06], [0.03, 0.08], [0.04, 0.13], [0.001, 0.15]], 18), 0x74543e, M(0, 0.84, 0), 'plaster'); for (const s of [-1, 1]) add(new THREE.TorusGeometry(0.09, 0.02, 6, 14), 0x7a5a42, M(s * 0.26, 0.62, 0), 'plaster'); size = [0.6, 0.6]; break;
   }
-  const mesh = solid(merge(p), basic ? VC_BASIC : VC_MAT);
-  return { mesh, size, light };
+  return { mesh: solid(merge(p)), size, light };
 }
 
 export function containerModel(model: string): THREE.Object3D | null {
@@ -718,14 +650,18 @@ export function containerModel(model: string): THREE.Object3D | null {
     case 'valve': {
       // a heart-valve of the Sleeper: a pulsing knot of flesh fed by veins
       const g = new THREE.Group();
+      const vein = (pts: [number, number, number][], r0: number, c: number) => part(tube(pts, (t) => r0 * (1 - t * 0.55) * (1 + 0.12 * Math.sin(t * 22)), 14, 9), c, undefined, 0.012, 3, 'flesh');
+      const bag = new THREE.SphereGeometry(1.1, 34, 24), bp = bag.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < bp.count; i++) { const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i), a = Math.atan2(z, x), k = 1 + 0.1 * Math.sin(a * 3 + y * 2) + 0.06 * Math.sin(y * 5 + a); bp.setXYZ(i, x * k, y * 1.25, z * k); }
       const body = solid(merge([
-        part(new THREE.SphereGeometry(1.1, 10, 8), 0x8a1a28, M(0, 1.6, 0, 0, 0, 0, 1, 1.25, 1), 0.12, 21),
-        part(new THREE.TorusGeometry(0.9, 0.22, 6, 12), 0x5a0a18, M(0, 1.7, 0, Math.PI / 2, 0, 0)),
-        ...Array.from({ length: 7 }, (_, i) => { const a = (i / 7) * Math.PI * 2; return part(cyl(0.12, 0.28, 2.6, 5), 0x6a1020, M(Math.sin(a) * 1.3, 0.7, Math.cos(a) * 1.3, Math.cos(a) * 0.7, 0, -Math.sin(a) * 0.7)); }),
-        part(cyl(0.3, 0.5, 1.6, 6), 0x5a0a18, M(0, 3.0, 0)),
-      ]), VC_MAT);
+        gradient(part(bag, 0xffffff, M(0, 1.6, 0), 0.02, 21, 'flesh'), 0.3, 2.9, 0x4a0a16, 0xa82434),
+        part(new THREE.TorusGeometry(0.98, 0.17, 10, 30), 0x5a0a18, M(0, 1.7, 0, Math.PI / 2, 0, 0), 0.05, 4, 'flesh'),
+        ...Array.from({ length: 11 }, (_, i) => { const a = (i / 11) * TAU, l = 1.7 + (i % 3) * 0.35; return vein([[Math.sin(a) * 0.7, 1.3, Math.cos(a) * 0.7], [Math.sin(a + 0.2) * 1.25, 0.6, Math.cos(a + 0.2) * 1.25], [Math.sin(a + 0.1) * l, -0.1, Math.cos(a + 0.1) * l]], 0.24, i % 2 ? 0x6a1020 : 0x3e1028); }),
+        ...Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * TAU + 0.2; return vein([[Math.sin(a) * 0.85, 0.7, Math.cos(a) * 0.85], [Math.sin(a + 0.35) * 1.16, 1.6, Math.cos(a + 0.35) * 1.16], [Math.sin(a + 0.1) * 0.6, 2.7, Math.cos(a + 0.1) * 0.6]], 0.075, 0xc84050); }),
+        vein([[0, 2.7, 0], [0.12, 3.3, 0.1], [0, 4.2, 0]], 0.48, 0x6a1422), vein([[0.3, 2.6, 0.2], [0.8, 3.1, 0.3], [1.1, 4.1, 0.2]], 0.26, 0x5a1020), vein([[-0.35, 2.6, -0.1], [-0.8, 3.2, -0.3], [-0.9, 4.2, -0.6]], 0.24, 0x3e1028),
+      ]));
       body.name = 'valve-body';
-      const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.45, 0), new THREE.MeshBasicMaterial({ color: 0xff4060 }));
+      const core = new THREE.Mesh(new THREE.IcosahedronGeometry(1.16, 3), new THREE.MeshBasicMaterial({ color: 0xff4060, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false }));
       core.position.y = 1.65;
       const light = new THREE.PointLight(0xff3050, 14, 12, 1.2);
       light.position.y = 1.8;
@@ -744,7 +680,10 @@ export function containerModel(model: string): THREE.Object3D | null {
       const wrap = new THREE.Group(); wrap.add(g); wrap.name = 'heart';
       return wrap;
     }
-    case 'sack': return solid(merge([part(sph(0.4, 6, 4), 0x8a7a58, M(0, 0.3, 0, 0, 0, 0, 1, 0.8, 1), 0.06, 4), part(cyl(0.1, 0.18, 0.2, 5), 0x7a6a48, M(0, 0.66, 0))]), VC_MAT);
+    case 'sack': {
+      const g = part(lathe([[0.001, 0], [0.3, 0.0], [0.4, 0.14], [0.36, 0.36], [0.17, 0.55], [0.09, 0.6], [0.15, 0.7], [0.11, 0.71]], 20), 0x8a7a58, undefined, 0.022, 4, 'cloth');
+      return solid(merge([g, part(new THREE.TorusGeometry(0.1, 0.018, 6, 16), 0x5a4a30, M(0, 0.6, 0, Math.PI / 2, 0, 0), 0, 1, 'cloth')]));
+    }
     case 'corpse': {
       const g = new THREE.Group();
       const body = humanoid({ skin: 0x9a8a80, hair: 0x3a3030, outfit: 0x5a5048, outfit2: 0x4a4038 });
@@ -757,227 +696,47 @@ export function containerModel(model: string): THREE.Object3D | null {
   return null;
 }
 
-// ───────────────────────── weapons ─────────────────────────
-export function weaponMesh(model: WeaponModel | 'fist', color = 0x9aa0a8): THREE.Mesh {
-  const p: THREE.BufferGeometry[] = [];
-  const grip = 0x4a3020;
-  switch (model) {
-    case 'dagger': p.push(part(box(0.04, 0.1, 0.04), grip, M(0, 0, 0)), part(box(0.14, 0.03, 0.03), 0x6a6050, M(0, 0.06, 0)), part(box(0.04, 0.28, 0.012), color, M(0, 0.21, 0))); break;
-    case 'sword': p.push(part(box(0.04, 0.16, 0.04), grip, M(0, 0, 0)), part(box(0.22, 0.04, 0.04), 0x6a6050, M(0, 0.09, 0)), part(box(0.055, 0.62, 0.015), color, M(0, 0.42, 0))); break;
-    case 'longsword': p.push(part(box(0.045, 0.24, 0.045), grip, M(0, -0.02, 0)), part(box(0.28, 0.045, 0.05), 0x6a6050, M(0, 0.11, 0)), part(box(0.06, 0.9, 0.016), color, M(0, 0.58, 0))); break;
-    case 'axe': p.push(part(box(0.04, 0.7, 0.04), grip, M(0, 0.25, 0)), part(box(0.22, 0.18, 0.025), color, M(0.1, 0.52, 0))); break;
-    case 'mace': p.push(part(box(0.045, 0.6, 0.045), grip, M(0, 0.2, 0)), part(ico(0.11, 0), color, M(0, 0.55, 0))); break;
-    case 'club': p.push(part(cyl(0.06, 0.03, 0.65, 5), color, M(0, 0.25, 0))); break;
-    case 'spear': p.push(part(cyl(0.022, 0.022, 1.9, 5), grip, M(0, 0.4, 0)), part(cone(0.045, 0.25, 4), color, M(0, 1.45, 0))); break;
-    case 'staff': p.push(part(cyl(0.028, 0.032, 1.8, 5), color, M(0, 0.4, 0)), part(ico(0.07, 0), 0xd0c0ff, M(0, 1.32, 0))); break;
-    case 'bow': p.push(part(new THREE.TorusGeometry(0.55, 0.018, 4, 12, Math.PI * 0.75), color, M(0, 0, 0, 0, Math.PI / 2, Math.PI * 0.625)), part(box(0.004, 1.0, 0.004), 0xe0e0e0, M(0, 0, -0.18))); break;
-    case 'fist': p.push(part(box(0.09, 0.09, 0.11), 0xc89a78, M(0, 0, 0))); break;
-  }
-  return solid(merge(p), VC_MAT);
-}
-
-// ───────────────────────── humanoid ─────────────────────────
-export interface HumanoidRig {
-  root: THREE.Group;
-  body: THREE.Group;
-  head: THREE.Object3D;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
-  hand: THREE.Group;      // right hand weapon slot
-  offHand: THREE.Group;   // left hand shield slot
-}
-
-export function humanoid(a: Appearance, scale = 1): HumanoidRig {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-  const broad = a.build === 'broad' ? 1.15 : a.build === 'slim' ? 0.92 : 1;
-  const H = a.height ?? 1;
-  body.scale.set(broad * scale, H * scale, broad * scale);
-  const o1 = a.outfit, o2 = a.outfit2 ?? shade(a.outfit, 0.7);
-  // torso
-  body.add(solid(merge([
-    part(box(0.46, 0.62, 0.26), o1, M(0, 1.22, 0)),
-    part(box(0.48, 0.12, 0.28), o2, M(0, 0.95, 0)),
-    part(box(0.36, 0.08, 0.27), shade(o1, 0.8), M(0, 1.48, 0)),
-    part(box(0.12, 0.1, 0.12), a.skin, M(0, 1.57, 0)),
-  ]), VC_MAT));
-  // head
-  const headParts = [part(box(0.26, 0.3, 0.27), a.skin, M(0, 0, 0)), part(box(0.04, 0.04, 0.01), 0x101010, M(-0.06, 0.03, 0.14)), part(box(0.04, 0.04, 0.01), 0x101010, M(0.06, 0.03, 0.14)), part(box(0.05, 0.07, 0.05), shade(a.skin, 0.9), M(0, -0.02, 0.15))];
-  if (a.hat !== 'helm' && a.hat !== 'hood') headParts.push(part(box(0.28, 0.1, 0.29), a.hair, M(0, 0.15, -0.01)), part(box(0.28, 0.22, 0.08), a.hair, M(0, 0.02, -0.12)));
-  if (a.beard) headParts.push(part(box(0.24, 0.14, 0.06), a.hair, M(0, -0.12, 0.12)));
-  if (a.hat === 'hood') headParts.push(part(box(0.32, 0.36, 0.33), o2, M(0, 0.04, -0.03)), part(box(0.24, 0.24, 0.02), 0x101010, M(0, 0, 0.14)));
-  if (a.hat === 'helm') headParts.push(part(box(0.31, 0.2, 0.31), 0x8a9098, M(0, 0.1, 0)), part(box(0.06, 0.18, 0.03), 0x8a9098, M(0, -0.03, 0.15)));
-  if (a.hat === 'cap') headParts.push(part(box(0.3, 0.08, 0.3), o2, M(0, 0.16, 0)), part(box(0.3, 0.02, 0.12), o2, M(0, 0.12, 0.17)));
-  if (a.hat === 'wide') headParts.push(part(cyl(0.34, 0.34, 0.03, 10), o2, M(0, 0.15, 0)), part(cyl(0.13, 0.15, 0.18, 8), o2, M(0, 0.25, 0)));
-  const head = solid(merge(headParts), VC_MAT);
-  head.position.y = 1.76;
-  body.add(head);
-  // arms
-  const arm = (side: number) => {
-    const g = new THREE.Group();
-    g.position.set(side * 0.31, 1.47, 0);
-    g.add(solid(merge([part(box(0.13, 0.36, 0.14), o1, M(0, -0.16, 0)), part(box(0.12, 0.3, 0.13), o2, M(0, -0.48, 0)), part(box(0.1, 0.1, 0.11), a.skin, M(0, -0.68, 0))]), VC_MAT));
-    body.add(g);
-    return g;
-  };
-  const leftArm = arm(-1), rightArm = arm(1);
-  const hand = new THREE.Group(); hand.position.set(0, -0.68, 0.04); hand.rotation.x = Math.PI / 2; rightArm.add(hand);
-  const offHand = new THREE.Group(); offHand.position.set(-0.05, -0.55, 0.08); leftArm.add(offHand);
-  const leg = (side: number) => {
-    const g = new THREE.Group();
-    g.position.set(side * 0.12, 0.9, 0);
-    g.add(solid(merge([part(box(0.17, 0.48, 0.19), o2, M(0, -0.24, 0)), part(box(0.16, 0.38, 0.18), shade(o2, 0.85), M(0, -0.66, 0)), part(box(0.17, 0.08, 0.26), 0x2a2018, M(0, -0.86, 0.03))]), VC_MAT));
-    body.add(g);
-    return g;
-  };
-  const leftLeg = leg(-1), rightLeg = leg(1);
-  return { root, body, head, leftArm, rightArm, leftLeg, rightLeg, hand, offHand };
-}
-
-// ───────────────────────── creatures ─────────────────────────
-export interface CreatureRig {
-  root: THREE.Group;
-  body: THREE.Group;
-  legs: THREE.Object3D[];
-  arms: THREE.Object3D[];
-  wings: THREE.Object3D[];
-  head: THREE.Object3D | null;
-  hover: number;     // base height above ground
-  humanoid?: HumanoidRig;
-}
-
-export function creatureStatic(model: CreatureModel, c1: number, c2: number, scale = 1) {
-  const rig = creatureRig(model, c1, c2, scale);
-  return rig.root;
-}
-
-export function creatureRig(model: CreatureModel, c1: number, c2: number, scale = 1): CreatureRig {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-  body.scale.setScalar(scale);
-  const legs: THREE.Object3D[] = [], arms: THREE.Object3D[] = [], wings: THREE.Object3D[] = [];
-  let head: THREE.Object3D | null = null;
-  let hover = 0;
-  const add = (parts: THREE.BufferGeometry[], parent: THREE.Object3D = body, mat: THREE.Material = VC_MAT) => { const m = solid(merge(parts), mat); parent.add(m); return m; };
-  const pivot = (x: number, y: number, z: number, parent: THREE.Object3D = body) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
-  switch (model) {
-    case 'crawler': {
-      add([part(new THREE.SphereGeometry(0.55, 8, 5), c1, M(0, 0.45, 0, 0, 0, 0, 1.2, 0.5, 1), 0.05, 2), part(box(0.5, 0.15, 0.3), c2, M(0, 0.3, 0.3))]);
-      head = add([part(sph(0.07, 4, 3), 0x101010, M(-0.12, 0.62, 0.45)), part(sph(0.07, 4, 3), 0x101010, M(0.12, 0.62, 0.45))]);
-      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) { const l = pivot(s * 0.45, 0.4, -0.25 + i * 0.25); add([part(box(0.5, 0.06, 0.06), c1, M(s * 0.22, -0.12, 0, 0, 0, s * 0.6))], l); legs.push(l); }
-      for (const s of [-1, 1]) { const a = pivot(s * 0.3, 0.45, 0.5); add([part(box(0.08, 0.08, 0.4), c1, M(0, 0, 0.2)), part(box(0.18, 0.12, 0.25), c2, M(0, 0, 0.45))], a); arms.push(a); }
-      break;
-    }
-    case 'leech': {
-      for (let i = 0; i < 5; i++) { const seg = pivot(0, 0.18, -0.6 + i * 0.3); add([part(sph(0.22 - i * 0.015, 6, 4), i % 2 ? c1 : shade(c1, 1.2), M(0, 0, 0, 0, 0, 0, 1, 0.7, 1.3))], seg); legs.push(seg); }
-      head = add([part(cyl(0.12, 0.16, 0.15, 6), c2, M(0, 0.2, 0.75, Math.PI / 2, 0, 0))]);
-      break;
-    }
-    case 'tick': {
-      add([part(sph(0.45, 7, 5), c1, M(0, 0.45, 0, 0, 0, 0, 1, 0.8, 1.1), 0.04, 5), part(sph(0.2, 5, 4), c2, M(0, 0.6, -0.2))]);
-      head = add([part(sph(0.18, 5, 4), shade(c1, 0.8), M(0, 0.4, 0.45)), part(cone(0.04, 0.2, 4), 0x201010, M(0.06, 0.35, 0.62, Math.PI / 2, 0, 0)), part(cone(0.04, 0.2, 4), 0x201010, M(-0.06, 0.35, 0.62, Math.PI / 2, 0, 0))]);
-      for (const s of [-1, 1]) for (let i = 0; i < 4; i++) { const l = pivot(s * 0.35, 0.4, -0.3 + i * 0.2); add([part(box(0.45, 0.05, 0.05), c1, M(s * 0.2, -0.15, 0, 0, 0, s * 0.8))], l); legs.push(l); }
-      break;
-    }
-    case 'kite': {
-      add([part(sph(0.35, 6, 4), c1, M(0, 1.0, 0, 0, 0, 0, 0.8, 0.9, 1.4)), part(box(0.25, 0.15, 0.5), c1, M(0, 0.95, -0.55))]);
-      head = add([part(sph(0.18, 5, 4), c2, M(0, 1.3, 0.45)), part(cone(0.06, 0.3, 4), 0xd0b060, M(0, 1.27, 0.7, Math.PI / 2, 0, 0)), part(sph(0.04, 3, 3), 0xff3020, M(0.09, 1.35, 0.55))]);
-      for (const s of [-1, 1]) { const w = pivot(s * 0.2, 1.1, 0); add([part(box(1.2, 0.04, 0.5), c1, M(s * 0.6, 0, 0)), part(box(0.6, 0.03, 0.35), c2, M(s * 1.25, 0, -0.05))], w); wings.push(w); }
-      for (const s of [-1, 1]) { const l = pivot(s * 0.12, 0.7, 0); add([part(box(0.04, 0.7, 0.04), 0xd0b060, M(0, -0.35, 0))], l); legs.push(l); }
-      break;
-    }
-    case 'shambler': {
-      add([part(sph(0.6, 7, 5), c1, M(0, 1.1, 0, 0, 0, 0, 1, 1.2, 0.9), 0.1, 6)]);
-      head = add([part(new THREE.SphereGeometry(0.75, 8, 3, 0, Math.PI * 2, 0, Math.PI / 2), c2, M(0, 1.75, 0), 0.05, 7), part(sph(0.08, 4, 3), 0xffffa0, M(-0.15, 1.6, 0.45)), part(sph(0.08, 4, 3), 0xffffa0, M(0.15, 1.6, 0.45))]);
-      for (const s of [-1, 1]) { const a = pivot(s * 0.6, 1.4, 0); add([part(box(0.2, 0.9, 0.2), shade(c1, 0.9), M(0, -0.45, 0)), part(ico(0.18), c2, M(0, -0.95, 0))], a); arms.push(a); }
-      for (const s of [-1, 1]) { const l = pivot(s * 0.25, 0.6, 0); add([part(box(0.25, 0.6, 0.25), shade(c1, 0.8), M(0, -0.3, 0))], l); legs.push(l); }
-      break;
-    }
-    case 'stalker':
-    case 'hound': {
-      const long = model === 'stalker' ? 1.25 : 1;
-      add([part(box(0.45, 0.45, 1.1 * long), c1, M(0, 0.75, 0), 0.03, 8), part(box(0.1, 0.1, 0.8), c1, M(0, 0.85, -0.85 * long, 0.4, 0, 0))]);
-      head = pivot(0, 0.95, 0.6 * long);
-      add([part(box(0.32, 0.3, 0.45), shade(c1, 1.1), M(0, 0, 0.15)), part(box(0.24, 0.14, 0.3), shade(c1, 0.9), M(0, -0.08, 0.42)), part(box(0.06, 0.05, 0.02), c2, M(-0.09, 0.06, 0.38)), part(box(0.06, 0.05, 0.02), c2, M(0.09, 0.06, 0.38)), part(cone(0.06, 0.18, 4), shade(c1, 0.8), M(-0.1, 0.22, 0.05)), part(cone(0.06, 0.18, 4), shade(c1, 0.8), M(0.1, 0.22, 0.05))], head);
-      if (model === 'hound') add([part(box(0.1, 0.3, 0.1), c2, M(0, 1.05, 0.1)), part(box(0.1, 0.25, 0.1), c2, M(0, 1.03, -0.2))], body, VC_BASIC);
-      for (const sz of [-1, 1]) for (const sx of [-1, 1]) { const l = pivot(sx * 0.17, 0.6, sz * 0.4 * long); add([part(box(0.12, 0.6, 0.12), shade(c1, 0.85), M(0, -0.3, 0))], l); legs.push(l); }
-      break;
-    }
-    case 'wraith': {
-      hover = 0.4;
-      add([part(new THREE.ConeGeometry(0.5, 1.6, 7, 1, true), c1, M(0, 0.9, 0), 0.06, 9)], body, VC_MAT_DS);
-      head = pivot(0, 1.85, 0);
-      add([part(box(0.3, 0.32, 0.3), 0xe8e0d0, M(0, 0, 0)), part(box(0.07, 0.07, 0.02), c2, M(-0.07, 0.03, 0.15)), part(box(0.07, 0.07, 0.02), c2, M(0.07, 0.03, 0.15))], head);
-      add([part(new THREE.ConeGeometry(0.28, 0.5, 6, 1, true), shade(c1, 0.8), M(0, 0.15, -0.03))], head, VC_MAT_DS);
-      for (const s of [-1, 1]) { const a = pivot(s * 0.35, 1.5, 0); add([part(box(0.1, 0.7, 0.1), shade(c1, 0.85), M(0, -0.35, 0.1)), part(box(0.14, 0.14, 0.14), 0xe8e0d0, M(0, -0.75, 0.15))], a); arms.push(a); }
-      break;
-    }
-    case 'golem': {
-      add([part(box(1.0, 1.1, 0.6), c1, M(0, 1.5, 0), 0.08, 10), part(new THREE.TorusGeometry(0.45, 0.08, 4, 8, Math.PI), shade(c1, 0.9), M(0, 1.6, 0.3, 0, 0, 0)), part(box(0.6, 0.4, 0.4), shade(c1, 0.8), M(0, 0.9, 0))]);
-      head = pivot(0, 2.2, 0.05);
-      add([part(box(0.45, 0.45, 0.45), c1, M(0, 0.1, 0), 0.05, 11), part(box(0.1, 0.06, 0.02), c2, M(-0.1, 0.12, 0.23)), part(box(0.1, 0.06, 0.02), c2, M(0.1, 0.12, 0.23))], head);
-      for (const s of [-1, 1]) { const a = pivot(s * 0.7, 1.9, 0); add([part(box(0.3, 1.0, 0.3), c1, M(0, -0.5, 0), 0.05, 12), part(box(0.4, 0.4, 0.4), shade(c1, 0.85), M(0, -1.1, 0))], a); arms.push(a); }
-      for (const s of [-1, 1]) { const l = pivot(s * 0.28, 0.85, 0); add([part(box(0.32, 0.85, 0.32), shade(c1, 0.9), M(0, -0.42, 0))], l); legs.push(l); }
-      break;
-    }
-    case 'moth': {
-      hover = 1.2;
-      add([part(box(0.14, 0.14, 0.7), c2, M(0, 0, 0)), part(sph(0.1, 5, 4), c1, M(0, 0.02, 0.4))]);
-      head = add([part(cyl(0.01, 0.01, 0.35, 3), c2, M(0.06, 0.15, 0.5, 0.6, 0, 0.3)), part(cyl(0.01, 0.01, 0.35, 3), c2, M(-0.06, 0.15, 0.5, 0.6, 0, -0.3))]);
-      for (const s of [-1, 1]) {
-        const w = pivot(s * 0.07, 0.03, 0.05);
-        add([part(new THREE.CircleGeometry(0.55, 6), c1, M(s * 0.5, 0, 0.15, -Math.PI / 2, 0, 0, 1, 1.2, 1)), part(new THREE.CircleGeometry(0.4, 6), shade(c1, 0.85), M(s * 0.38, -0.01, -0.35, -Math.PI / 2, 0, 0)), part(new THREE.CircleGeometry(0.1, 5), c2, M(s * 0.55, 0.01, 0.15, -Math.PI / 2, 0, 0))], w, VC_MAT_DS);
-        wings.push(w);
-      }
-      break;
-    }
-    case 'humanoid': {
-      const h = humanoid({ skin: 0xa07a60, hair: 0x2a1a10, outfit: c1, outfit2: c2, hat: 'hood' }, scale);
-      root.remove(body);
-      root.add(h.root);
-      return { root, body: h.body, legs: [h.leftLeg, h.rightLeg], arms: [h.leftArm, h.rightArm], wings: [], head: h.head, hover: 0, humanoid: h };
-    }
-  }
-  return { root, body, legs, arms, wings, head, hover };
-}
-
-/** First-person arm (right) holding a weapon. */
-export function viewArm(skin: number, sleeve: number) {
-  const g = new THREE.Group();
-  g.add(solid(merge([part(box(0.11, 0.11, 0.5), sleeve, M(0, 0, 0.25)), part(box(0.1, 0.1, 0.12), skin, M(0, 0, -0.03))]), VC_MAT));
-  return g;
-}
-
-/** A floating sign for signposts. */
+/** A weathered finger-post. */
 export function signpost(): THREE.Mesh {
-  return solid(merge([
-    part(box(0.15, 2.4, 0.15), 0x5a4030, M(0, 1.2, 0)),
-    part(box(1.3, 0.28, 0.06), 0x8a6a40, M(0.45, 2.0, 0, 0, 0, 0.08)),
-    part(box(1.3, 0.28, 0.06), 0x7a5a38, M(-0.45, 1.65, 0.05, 0, 0.6, -0.08)),
-    part(box(1.1, 0.28, 0.06), 0x8a6a40, M(0.3, 1.3, -0.05, 0, -0.9, 0.05)),
-  ]), VC_MAT);
+  const p = [part(tube([[0, -0.4, 0], [0.02, 1.2, 0], [0, 2.5, 0.02]], (t) => 0.085 - 0.02 * t, 8, 8), 0x5e4a38, undefined, 0.005, 1, 'wood')];
+  const board = (y: number, x: number, z: number, ry: number, rz: number, w: number, flip: number) => {
+    const s = new THREE.Shape(); s.moveTo(-w / 2, -0.13); s.lineTo(w / 2, -0.13); s.lineTo(w / 2 + 0.17, 0); s.lineTo(w / 2, 0.13); s.lineTo(-w / 2, 0.13); s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, { depth: 0.045, bevelEnabled: false }); g.translate(0, 0, -0.022); if (flip < 0) g.rotateY(Math.PI); g.deleteAttribute('uv');
+    const m = M(x, y, z, 0, ry, rz); p.push(part(g, 0x8a6e4a, m, 0.006, 2, 'wood'));
+    for (let i = 0; i < 7; i++) p.push(part(box(0.06, 0.075, 0.052), 0x2c2016, m.clone().multiply(M(-w * 0.34 + i * w * 0.11, 0, 0, 0, 0, (i % 3 - 1) * 0.2)), 0, 1, 'plain'));
+  };
+  board(2.05, 0.45, 0.06, 0, 0.06, 1.15, 1); board(1.7, -0.45, 0.05, 0.6, -0.07, 1.1, -1); board(1.36, 0.28, -0.05, -0.9, 0.05, 1.0, 1);
+  for (let i = 0; i < 4; i++) p.push(part(boulderGeo(0.17, 1, i), 0x77716a, M(Math.sin(i * 1.7) * 0.2, 0.03, Math.cos(i * 1.7) * 0.2), 0, 1, 'rock'));
+  return solid(merge(p));
 }
 
 export function dockMesh(length: number, width: number, height: number): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  for (let z = -length / 2; z < length / 2; z += 0.5) parts.push(part(box(width, 0.12, 0.45), (Math.round(z * 2) % 2) ? 0x7a6448 : 0x6a5440, M(0, height, z + 0.25)));
-  for (let z = -length / 2; z <= length / 2; z += 4) for (const s of [-1, 1]) parts.push(part(cyl(0.15, 0.15, height + 6, 5), 0x4a3a2a, M(s * (width / 2 - 0.1), height - 3, z)));
-  return solid(merge(parts), VC_MAT);
+  const parts: THREE.BufferGeometry[] = [], r = new Rng(77);
+  const add = (g: THREE.BufferGeometry, c: number, m: THREE.Matrix4, s: SurfaceName, j = 0) => parts.push(part(g, c, m, j, parts.length, s));
+  for (let z = -length / 2; z < length / 2; z += 0.36) add(box(width + r.range(-0.12, 0.16), 0.08, 0.325), shade(0x7e6a50, r.range(0.75, 1.12)), M(r.range(-0.05, 0.05), height + r.range(-0.012, 0.012), z + 0.18, 0, r.range(-0.015, 0.015), 0), 'wood');
+  for (const s of [-1, 0, 1]) add(box(0.18, 0.2, length), 0x54432f, M(s * width * 0.4, height - 0.14, 0), 'wood');
+  for (let z = -length / 2; z <= length / 2; z += 4) {
+    for (const s of [-1, 1]) {
+      add(tube([[s * (width / 2 + 0.02), -6, z], [s * (width / 2 + 0.04), height * 0.5, z], [s * (width / 2), height + 0.85, z]], () => 0.15, 6, 10), 0x57452f, M(), 'wood', 0.012);
+      for (let k = 0; k < 3; k++) add(new THREE.TorusGeometry(0.165, 0.022, 5, 14), 0xa89a78, M(s * (width / 2), height + 0.5 + k * 0.045, z, Math.PI / 2, 0, 0), 'cloth');
+      if (z + 4 <= length / 2) add(tube([[s * width / 2, height + 0.6, z], [s * width / 2, height + 0.28, z + 2], [s * width / 2, height + 0.6, z + 4]], () => 0.022, 12, 6), 0xa89a78, M(), 'cloth');
+    }
+    add(tube([[-width / 2, height - 0.3, z], [width / 2, height - 1.5, z]], () => 0.07, 3, 7), 0x54432f, M(), 'wood');
+  }
+  return solid(merge(parts));
 }
 
 export function itemPickupMesh(type: string, color = 0xa08060): THREE.Mesh {
   const p: THREE.BufferGeometry[] = [];
+  const add = (g: THREE.BufferGeometry, c: number, m: THREE.Matrix4, s: SurfaceName, j = 0) => p.push(part(g, c, m, j, 1 + p.length, s));
+  const plain = color === 0xa08060;
   switch (type) {
-    case 'book': p.push(part(box(0.25, 0.06, 0.34), color === 0xa08060 ? 0x6a2a20 : color, M(0, 0.03, 0)), part(box(0.23, 0.05, 0.32), 0xe8e0c8, M(0.015, 0.03, 0))); break;
-    case 'potion': p.push(part(cyl(0.06, 0.08, 0.16, 6), color, M(0, 0.08, 0)), part(cyl(0.025, 0.03, 0.06, 5), 0x8a6a40, M(0, 0.19, 0))); break;
-    case 'ingredient': p.push(part(ico(0.08, 0), color, M(0, 0.06, 0))); break;
-    case 'gold': p.push(part(cyl(0.05, 0.05, 0.02, 6), 0xd0b040, M(0, 0.01, 0)), part(cyl(0.05, 0.05, 0.02, 6), 0xd0b040, M(0.06, 0.01, 0.03))); break;
-    case 'food': p.push(part(ico(0.1, 0), color === 0xa08060 ? 0xb08050 : color, M(0, 0.07, 0, 0, 0, 0, 1.4, 0.7, 1))); break;
-    default: p.push(part(box(0.25, 0.15, 0.25), color, M(0, 0.075, 0)));
+    case 'book': { const c = plain ? 0x6a2a20 : color; for (const y of [0.004, 0.058]) add(box(0.25, 0.009, 0.34), c, M(0, y, 0), 'cloth'); add(cyl(0.031, 0.031, 0.34, 10), c, M(-0.12, 0.031, 0, Math.PI / 2, 0, 0, 0.5, 1, 1), 'cloth'); add(box(0.235, 0.046, 0.32), 0xddd0ac, M(0.004, 0.031, 0), 'wood'); add(box(0.1, 0.004, 0.13), 0xb09450, M(0.01, 0.064, 0), 'metal'); for (const x of [-1, 1]) for (const z of [-1, 1]) add(box(0.035, 0.068, 0.035), 0xb09450, M(0.004 + x * 0.106, 0.031, z * 0.152), 'metal'); break; }
+    case 'potion': add(lathe([[0.001, 0], [0.055, 0], [0.078, 0.05], [0.066, 0.1], [0.025, 0.14], [0.023, 0.18], [0.031, 0.19]], 16), color, M(), 'crystal'); add(cyl(0.021, 0.018, 0.045, 9), 0x9a7a50, M(0, 0.2, 0), 'wood'); add(new THREE.TorusGeometry(0.026, 0.005, 5, 12), 0xb0a080, M(0, 0.152, 0, Math.PI / 2, 0, 0), 'cloth'); break;
+    case 'ingredient': for (let i = 0; i < 5; i++) add(boulderGeo(0.045, 2, i), shade(color, 0.8 + i * 0.1), M(Math.sin(i * 1.3) * 0.055, 0.035 + (i === 4 ? 0.05 : 0), Math.cos(i * 1.3) * 0.055), 'fungus'); add(blade(0.13, 0.018, 0.5), 0x5a6a3a, M(0.03, 0.03, 0, 0, 1, 0), 'leaf'); break;
+    case 'gold': for (let i = 0; i < 9; i++) add(cyl(0.032, 0.032, 0.007, 14), 0xd0a840, M(Math.sin(i * 2.4) * 0.018 * Math.sqrt(i), 0.005 + Math.max(0, 5 - i) * 0.007, Math.cos(i * 2.4) * 0.018 * Math.sqrt(i), i > 6 ? 0.3 : 0, 0, 0), 'metal'); break;
+    case 'food': add(sph(0.1, 16, 10), plain ? 0xa87440 : color, M(0, 0.055, 0, 0, 0, 0, 1.35, 0.68, 1), 'skin', 0.004); for (let i = 0; i < 3; i++) add(box(0.012, 0.012, 0.12), shade(plain ? 0xa87440 : color, 0.6), M(-0.05 + i * 0.05, 0.118 - Math.abs(i - 1) * 0.012, 0, 0, 0.4, 0), 'skin'); break;
+    default: add(new THREE.BoxGeometry(0.27, 0.13, 0.22, 5, 3, 4), color, M(0, 0.066, 0), 'cloth', 0.01); add(box(0.285, 0.03, 0.03), 0x6a5236, M(0, 0.13, 0), 'cloth'); add(box(0.03, 0.03, 0.235), 0x6a5236, M(0, 0.131, 0), 'cloth');
   }
-  return solid(merge(p), VC_MAT);
+  return solid(merge(p));
 }

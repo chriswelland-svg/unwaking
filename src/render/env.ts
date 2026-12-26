@@ -12,13 +12,12 @@ export const ENV = {
   uFogCol: { value: new THREE.Color(0, 0, 0) },
   uInterior: { value: 0 },
   uDream: { value: 0 },
-  uLook: { value: 0 },
   tNoise: { value: noiseTexture() as THREE.Texture },
 };
 
 export const ENV_GLSL = /* glsl */ `
 uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uSkyTop; uniform vec3 uSkyHor;
-uniform vec2 uFogRange; uniform vec3 uFogCol; uniform float uInterior; uniform float uDream; uniform float uLook;
+uniform vec2 uFogRange; uniform vec3 uFogCol; uniform float uInterior; uniform float uDream;
 uniform sampler2D tNoise;
 /** Sky colour without clouds. Fog fades to this, so distant land melts into the sky behind it. */
 vec3 skyBase(vec3 d) {
@@ -34,9 +33,9 @@ vec3 applyFog(vec3 col, vec3 wpos) {
   vec3 v = wpos - cameraPosition;
   float dist = length(v);
   float t = max(dist - uFogRange.x * 0.4, 0.0) / max(uFogRange.y, 1.0);
-  if (uInterior > 0.5) return mix(col, uFogCol, 1.0 - exp(-t * t * 3.0));
+  if (uInterior > 0.5) return mix(col, uFogCol, 1.0 - exp(-t * t * 1.3));
   float low = exp(-max(wpos.y - 2.0, 0.0) * 0.022);
-  float f = 1.0 - exp(-pow(t * 1.55, 1.35) * (0.45 + 0.9 * low));
+  float f = 1.0 - exp(-pow(t * 1.35, 1.6) * (0.45 + 0.9 * low));
   vec3 d = v / max(dist, 0.001);
   return mix(col, skyBase(normalize(vec3(d.x, max(d.y, 0.0) * 0.6, d.z))), clamp(f, 0.0, 1.0));
 }
