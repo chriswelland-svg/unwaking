@@ -347,6 +347,12 @@ export class World {
     }
   }
 
+  setQuality(grass: number, shadow: number) {
+    this.grass.setDensity(grass);
+    const s = this.sky.sun.shadow;
+    if (s.mapSize.x !== shadow) { s.mapSize.set(shadow, shadow); s.map?.dispose(); s.map = null; }
+  }
+
   /** Per-frame dressing: grass follows the camera, distant small props are skipped. */
   updateView(cam: THREE.Vector3) {
     this.grass.update(cam);
@@ -382,7 +388,8 @@ export class World {
         if (c.model !== 'corpse' && c.model !== 'sack' && c.model !== 'valve' && c.model !== 'heart') cell.collision.addCircle(c.pos[0], c.pos[1], 0.45);
       }
     }
-    cell.interactables.push({ kind: 'container', id: c.id, pos: new THREE.Vector3(c.pos[0], y + (c.model === 'valve' ? 1.6 : c.model === 'heart' ? 2.4 : 0.6), c.pos[1]), label: c.name, object: obj ?? undefined, data: c });
+    const front = c.model === 'heart' ? 2.6 : 0; // too big to reach its centre: it is touched on the side facing the room
+    cell.interactables.push({ kind: 'container', id: c.id, pos: new THREE.Vector3(c.pos[0], y + (c.model === 'valve' ? 1.6 : c.model === 'heart' ? 2.0 : 0.6), c.pos[1] + front), label: c.name, object: obj ?? undefined, data: c });
     return obj;
   }
 

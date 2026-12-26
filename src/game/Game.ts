@@ -32,8 +32,18 @@ import { SAVE_VERSION, SaveSystem } from './SaveSystem';
 import { run } from './Script';
 import { Trailer } from './Trailer';
 
-export interface Settings { mouseSensitivity: number; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean }
-const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 0.6, fov: 72, volume: 0.7, viewDistance: 1, showHints: true };
+export type Quality = 'low' | 'medium' | 'high';
+interface QualityLevel { samples: number; ao: boolean; shadow: number; grass: number; pixels: number }
+const QUALITY: Record<Quality, QualityLevel> = {
+  low: { samples: 0, ao: false, shadow: 1024, grass: 0.25, pixels: 0.8 },
+  medium: { samples: 2, ao: true, shadow: 1536, grass: 0.6, pixels: 1 },
+  high: { samples: 4, ao: true, shadow: 2048, grass: 1, pixels: 1.5 }, // pixels: most drawn per CSS pixel on dense screens
+};
+/** Automatic quality steps down when frames stay slower than this (seconds). */
+const SLOW_FRAME = 1 / 34;
+
+export interface Settings { mouseSensitivity: number; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean; quality: Quality | 'auto' }
+const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 1, fov: 72, volume: 0.7, viewDistance: 1, showHints: true, quality: 'auto' };
 
 const TIME_SCALE = 30; // game seconds per real second
 /** Kills before a creature's weaknesses show under its health bar. */
@@ -81,7 +91,9 @@ export class Game {
 
   constructor(container: HTMLElement) {
     setGame(this);
-    this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}') };
+    const saved = JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}');
+    if (!saved.quality) delete saved.renderScale; // from the old low-resolution look
+    this.settings = { ...DEFAULT_SETTINGS, ...saved };
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
     this.renderer.shadowMap.enabled = true;
@@ -105,14 +117,35 @@ export class Game {
   buildWorld() {
     this.world = new World();
     this.scene.add(this.world.sky.group, this.world.sky.fill, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
+    this.applyQuality();
   }
 
   applySettings() {
-    this.renderer.setPixelRatio(this.settings.renderScale);
+    this.applyQuality();
     this.camera.fov = this.settings.fov;
     audio.setVolume(this.settings.volume);
     this.resize();
     localStorage.setItem('unwaking_settings', JSON.stringify(this.settings));
+  }
+
+  private autoQuality: Quality = 'high';
+  private slowTime = 0;
+  private applyQuality() {
+    const q = QUALITY[this.settings.quality === 'auto' ? this.autoQuality : this.settings.quality];
+    this.renderer.setPixelRatio(this.settings.renderScale * Math.min(q.pixels, Math.max(1, window.devicePixelRatio)));
+    this.pipeline.setSamples(q.samples);
+    this.pipeline.ao = q.ao;
+    this.world?.setQuality(q.grass, q.shadow);
+  }
+
+  /** Under automatic quality, step down once play has been slow for a few seconds. Never steps back up, so it cannot flicker. */
+  private watchFrameTime(dt: number) {
+    if (this.settings.quality !== 'auto' || this.autoQuality === 'low' || document.hidden) return;
+    this.slowTime = clamp(this.slowTime + (dt > SLOW_FRAME ? dt : -dt * 2), 0, 4);
+    if (this.slowTime < 4) return;
+    this.slowTime = 0;
+    this.autoQuality = this.autoQuality === 'high' ? 'medium' : 'low';
+    this.applyQuality(); this.resize();
   }
 
   resize() {
@@ -347,7 +380,8 @@ export class Game {
     this.ui.updateHUD(dt);
   }
 
-  private render(_dt: number) {
+  private render(dt: number) {
+    this.watchFrameTime(dt);
     this.draw(!this.player.dead);
   }
 
@@ -421,6 +455,7 @@ export class Game {
       this.renderer.setClearColor(this.fog.color);
     }
     this.camera.updateProjectionMatrix();
+    this.pipeline.dream = dream;
     this.ui.setDream(dream, lucid);
   }
 

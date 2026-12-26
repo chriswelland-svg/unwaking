@@ -1,5 +1,6 @@
 /** Melee resolution, projectiles (arrows & spell bolts) and hit particles. */
 import * as THREE from 'three';
+import { M, part, merge, solid, TAU } from '../world/Mesh';
 import type { ItemDef, PhysicalType, SkillId, SpellDef } from '../data/types';
 import { EFFECT_BY_ID } from '../data/magic';
 import { G } from './ctx';
@@ -36,6 +37,26 @@ export function weaponType(w: ItemDef | null): PhysicalType {
   return wd.type ?? (wd.class === 'blunt' ? 'crush' : wd.class === 'blade' && wd.model !== 'dagger' ? 'slash' : 'pierce');
 }
 
+/** A soft-edged drop of ink. */
+function blotTexture(): THREE.Texture {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 32;
+  const c = cv.getContext('2d')!, g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, '#fff'); g.addColorStop(0.6, '#fff'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = g; c.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(cv);
+}
+
+let arrowGeo: THREE.BufferGeometry | null = null;
+/** Shaft, head and three feathers, flying along z. */
+function arrowMesh(): THREE.Mesh {
+  arrowGeo ??= merge([
+    part(new THREE.CylinderGeometry(0.011, 0.011, 0.68, 6), 0x9a7a50, M(0, 0, 0, Math.PI / 2, 0, 0), 0, 1, 'wood'),
+    part(new THREE.ConeGeometry(0.03, 0.1, 4), 0x9a9a98, M(0, 0, 0.38, Math.PI / 2, 0, 0), 0, 1, 'metal'),
+    ...[0, 1, 2].map((i) => { const a = (i / 3) * TAU; return part(new THREE.BoxGeometry(0.006, 0.05, 0.15), 0xe0d2b0, M(-Math.sin(a) * 0.03, Math.cos(a) * 0.03, -0.27, 0, 0, a), 0, 1, 'cloth'); }),
+  ]);
+  return solid(arrowGeo);
+}
+
 export class Particles {
   private max = 600;
   private geo = new THREE.BufferGeometry();
@@ -46,7 +67,7 @@ export class Particles {
   constructor() {
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.geo.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
-    this.points = new THREE.Points(this.geo, new THREE.PointsMaterial({ size: 0.12, vertexColors: true, transparent: true, depthWrite: false }));
+    this.points = new THREE.Points(this.geo, new THREE.PointsMaterial({ size: 0.11, map: blotTexture(), vertexColors: true, transparent: true, depthWrite: false }));
     this.points.frustumCulled = false;
   }
   burst(pos: THREE.Vector3, color: number, count = 10, speed = 3, up = 1.5) {
@@ -195,7 +216,7 @@ export class Combat {
   }
 
   fireArrow(owner: Combatant, from: THREE.Vector3, dir: THREE.Vector3, damage: number, speed: number, ammo?: string, pierce = false) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.7), new THREE.MeshLambertMaterial({ color: 0xc8b8a0 }));
+    const mesh = arrowMesh();
     mesh.position.copy(from);
     this.group.add(mesh);
     this.projectiles.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(speed), gravity: 6, owner, life: 4, damage, ammo, pierce, color: 0xc8b8a0, cell: owner.isPlayer ? G.player.cellId : owner.cell });
@@ -205,7 +226,7 @@ export class Combat {
   castProjectile(owner: Combatant, spell: SpellDef, from: THREE.Vector3, dir: THREE.Vector3, scale = 1) {
     const eff = spell.effects.find((e) => e.range === 'target') ?? spell.effects[0];
     const color = eff ? EFFECT_BY_ID[eff.effect].color : 0xffffff;
-    const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18, 0), new THREE.MeshBasicMaterial({ color }));
+    const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(3) }));
     mesh.position.copy(from);
     const light = new THREE.PointLight(color, 10, 9, 1.3);
     mesh.add(light);
@@ -293,7 +314,7 @@ export class Combat {
     const pr = this.projectiles[i];
     if (!pr) return; // its impact ended the fight and cleared the list
     this.group.remove(pr.mesh);
-    if (pr.mesh instanceof THREE.Mesh) { pr.mesh.geometry.dispose(); }
+    if (pr.mesh instanceof THREE.Mesh && pr.spell) { pr.mesh.geometry.dispose(); }
     this.projectiles.splice(i, 1);
   }
 }

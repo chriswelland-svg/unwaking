@@ -254,27 +254,41 @@ export class Terrain {
   settlementHeight(id: string) { return this.settlementHeights.get(id) ?? 0; }
 
   /** Render a top-down map image (used by the map screen). */
-  renderMap(size = 512): HTMLCanvasElement {
+  renderMap(size = 1024): HTMLCanvasElement {
     const cv = document.createElement('canvas');
     cv.width = size; cv.height = size;
     const ctx = cv.getContext('2d')!;
     const img = ctx.createImageData(size, size);
-    const N = GRID + 1;
+    const N = GRID + 1, cell = WORLD_SIZE / GRID;
+    const height = (px: number, py: number) => {
+      const x = clamp((px / size) * GRID, 0, GRID - 0.001), z = clamp((py / size) * GRID, 0, GRID - 0.001);
+      const i = Math.floor(x), j = Math.floor(z), u = x - i, v = z - j, k = j * N + i;
+      return lerp(lerp(this.heights[k], this.heights[k + 1], u), lerp(this.heights[k + N], this.heights[k + N + 1], u), v);
+    };
+    const paper = [231, 215, 176], ink = [52, 34, 20];
     for (let py = 0; py < size; py++) {
       for (let px = 0; px < size; px++) {
-        const i = Math.min(GRID, Math.floor((px / size) * N)), j = Math.min(GRID, Math.floor((py / size) * N));
-        const k = j * N + i;
-        const h = this.heights[k];
-        let r = this.colors[k * 3] * 255, g = this.colors[k * 3 + 1] * 255, b = this.colors[k * 3 + 2] * 255;
-        // hill shading
-        const hl = i > 0 ? this.heights[k - 1] : h, hu = j > 0 ? this.heights[k - N] : h;
-        const shade = clamp(1 + ((h - hl) + (h - hu)) * 0.06, 0.6, 1.35);
-        r *= shade; g *= shade; b *= shade;
-        if (h < SEA_LEVEL) { const dep = clamp(-h / 14, 0, 1); r = lerp(70, 28, dep); g = lerp(100, 48, dep); b = lerp(110, 70, dep); }
-        // parchment tint
-        r = r * 0.75 + 0.25 * 200; g = g * 0.75 + 0.25 * 180; b = b * 0.75 + 0.25 * 140;
+        const h = height(px, py) - SEA_LEVEL, e = height(px + 1.5, py) - SEA_LEVEL, s = height(px, py + 1.5) - SEA_LEVEL;
+        const grain = 0.97 + 0.05 * Math.random();
+        let r = paper[0], g = paper[1], b = paper[2], line = 0;
+        if (h > 0) {
+          // a thin wash of the region's own colour
+          const i = Math.min(GRID, Math.round((px / size) * GRID)), j = Math.min(GRID, Math.round((py / size) * GRID)), k = (j * N + i) * 3;
+          const cr = Math.sqrt(this.colors[k]) * 255, cg = Math.sqrt(this.colors[k + 1]) * 255, cb = Math.sqrt(this.colors[k + 2]) * 255;
+          r = lerp(r, (r * cr) / 200, 0.55); g = lerp(g, (g * cg) / 200, 0.55); b = lerp(b, (b * cb) / 200, 0.55);
+          // slopes falling away from the light are hatched, more densely where they are steep
+          const slope = ((h - e) + (h - s)) / cell / 1.5 * (size / GRID);
+          const stripe = Math.abs((((px + py) / 5) % 1) - 0.5) * 2;
+          if (slope > 0.12 && stripe > 1 - clamp(slope * 0.9, 0, 0.6)) line = 0.55;
+        } else {
+          const dep = clamp(-h / 14, 0, 1);
+          r = lerp(196, 214, dep); g = lerp(198, 203, dep); b = lerp(176, 168, dep);
+          // engraved ripples hugging the shore
+          for (const d of [-1.2, -3, -5.5]) if ((h - d) * (e - d) < 0 || (h - d) * (s - d) < 0) line = 0.38;
+        }
+        if (h * e < 0 || h * s < 0) line = 1;
         const o = (py * size + px) * 4;
-        img.data[o] = clamp(r, 0, 255); img.data[o + 1] = clamp(g, 0, 255); img.data[o + 2] = clamp(b, 0, 255); img.data[o + 3] = 255;
+        img.data[o] = lerp(r, ink[0], line) * grain; img.data[o + 1] = lerp(g, ink[1], line) * grain; img.data[o + 2] = lerp(b, ink[2], line) * grain; img.data[o + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);

@@ -12,11 +12,19 @@ src/
     Audio.ts              WebAudio synthesised SFX + regional ambience beds
   world/
     Terrain.ts            heightfield (regions, crater, island mask, settlements, roads), mesh, map render
-    Models.ts             every procedural mesh: props, buildings, furniture, humanoids, creatures, weapons
+    Ground.ts             terrain material, sea with shoreline foam, GPU grass that wraps around the camera
+    Mesh.ts               modelling kit: parts with colour, surface type, metric UVs and creased normals
+    Bodies.ts             people, creatures, weapons, shields, first-person arms
+    Models.ts             props, buildings, rooms, furniture, containers (re-exports Mesh and Bodies)
     Collision.ts          2.5D circles/oriented boxes/platforms with a spatial hash; line-of-sight
     Sky.ts                sky dome shader, sun/moons/stars, day–night lighting
     World.ts              Cells: the exterior island + lazily built interiors + procedural dungeons;
                           interactables (doors, containers, items, harvestables, beds, signposts); spawns
+  render/
+    env.ts                uniforms and GLSL shared by everything lit: sun, sky colour, fog, time
+    textures.ts           the one generated noise texture all surfaces sample
+    materials.ts          one patched standard material; a per-vertex surface id picks wood, thatch, brick, skin…
+    pipeline.ts           HDR scene → contact shading → bloom → ink-and-parchment print pass
   game/
     ctx.ts                global `G` handle (live binding to the Game)
     State.ts              WorldState — the entire save file as one JSON object
@@ -54,14 +62,20 @@ src/
 - **Respawn.** Region creatures respawn 72 game-hours after death (corpses persist 48h). Tagged
   spawns are unique and never respawn. Harvested plants regrow after 72h.
 - **Time.** 1 real second = 30 game seconds. A day is 48 real minutes. 06:00 is the Pulse.
-- **Rendering.** Vertex-coloured flat-shaded Lambert materials, instanced props, fog by region,
-  and render scale (default 0.6) for the chunky retro look. The first-person view model renders in a
-  second pass after clearing depth.
+- **Ink and parchment.** The game should look like a plate in an old illustrated book. Light settles into
+  a few flat washes (`washLight` in `materials.ts`). The print pass in `pipeline.ts` then draws outlines
+  from depth, hatches the shadows and lays the picture on paper. Pen width follows screen height, so the
+  drawing looks the same at any resolution. `style.css` uses the same paper, ink and rubric red.
+- **Fog is sky.** Distant land fades to the sky colour behind it, using the same function as the dome.
+- **Hands** draw into the nearest 4% of the depth range, so they never clip and world depth stays intact.
+- **Fill light** lives in `Sky.fill`, outside `Sky.group`, because interiors hide the dome.
 
 ## Performance notes
 
-The CPU cost of a frame is under 1 ms on a laptop iGPU: about 70 draw calls and about 190k triangles
-in the exterior. Actors more than 170 m away are hidden and not simulated unless they are chasing you.
+Counting the shadow pass, a frame is about 120 to 1,000 draw calls and 0.9 to 2 million triangles outdoors at
+high quality (Brinewick is the heaviest view), and under 200 calls indoors. Settings → Graphics quality scales
+samples, contact shading, shadow size, grass and pixel density. Automatic starts at high and steps down when
+play stays under about 34 frames per second. These counts have not been timed on a real GPU yet. Actors more than 170 m away are hidden and not simulated unless they are chasing you.
 To scale up: split instanced props into chunks, add LOD for mushroom trees, and move terrain and prop
 generation to a worker.
 
@@ -71,11 +85,12 @@ generation to a worker.
 |---|---|
 | New region / biome | `data/world.ts › REGIONS` (+ a `regionHeight` style in `Terrain.ts` if needed) |
 | New prop | `PropKind` in types + a case in `Models.propGeometry` |
-| New creature body | `CreatureModel` + a case in `Models.creatureRig` |
+| New creature body | `CreatureModel` + a case in `Bodies.creatureRig` |
+| New surface look | `SURF` id + a branch in `SURFACE_GLSL` (`render/materials.ts`) |
 | New building style | `BuildingStyle` + a case in `Models.buildingModel` |
 | New enemy move or body resistance | `data/bodies.ts`, or `attacks` / `resist` on one creature |
 | New perk | an entry in `data/perks.ts` + a `player.has('id')` check where it applies |
 | New magic effect | `EffectId` + `EFFECTS` entry + handling in `Combatant`/`Player`/`Actor` hooks |
 | New screen | function in `ui/Screens.ts`, open it with `ui.push(...)` |
-| Real art | replace builders in `Models.ts` with GLTF loads; gameplay code is unaffected |
+| Real art | replace builders in `Models.ts` and `Bodies.ts` with GLTF loads; gameplay code is unaffected |
 | Desktop build | wrap `dist/` with Electron or Tauri; saves move from localStorage to files |

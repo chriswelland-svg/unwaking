@@ -155,7 +155,7 @@ export class Sky {
 
     this.hemi.color.copy(top).lerp(hor, 0.45).multiplyScalar(1.6);
     this.hemi.groundColor.setHex(0x584a3c).lerp(region, 0.35).multiplyScalar(0.35 + 0.65 * day);
-    this.hemi.intensity = 1.35 + day * 0.4 + gloom * 0.5;
+    this.hemi.intensity = 1.35 + day * 0.4 + gloom * 1.4;
     this.ambient.color.setHex(0x9aa4d8);
     this.ambient.intensity = 0.05 + (1 - day) * 0.12;
     (this.stars.material as THREE.PointsMaterial).opacity = clamp(1 - day * 2.2, 0, 1);
