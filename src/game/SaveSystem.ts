@@ -1,0 +1,51 @@
+/** Save slots in localStorage. A save is the whole WorldState as JSON (see State.ts). */
+import type { WorldState } from './State';
+
+const PREFIX = 'unwaking_save_';
+export const SAVE_VERSION = 1;
+
+export interface SaveMeta { slot: string; name: string; level: number; cell: string; time: number; saved: number }
+
+export class SaveSystem {
+  save(slot: string, state: WorldState) {
+    const data = JSON.stringify(state);
+    localStorage.setItem(PREFIX + slot, data);
+    const meta: SaveMeta = { slot, name: state.player.name, level: state.player.level, cell: state.player.cell, time: state.time, saved: Date.now() };
+    localStorage.setItem(PREFIX + slot + '_meta', JSON.stringify(meta));
+  }
+
+  load(slot: string): WorldState | null {
+    const raw = localStorage.getItem(PREFIX + slot);
+    if (!raw) return null;
+    try {
+      const st = JSON.parse(raw) as WorldState;
+      return migrate(st);
+    } catch (e) {
+      console.error('Corrupt save', e);
+      return null;
+    }
+  }
+
+  list(): SaveMeta[] {
+    const out: SaveMeta[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      if (k.startsWith(PREFIX) && k.endsWith('_meta')) {
+        try { out.push(JSON.parse(localStorage.getItem(k)!)); } catch { /* ignore */ }
+      }
+    }
+    return out.sort((a, b) => b.saved - a.saved);
+  }
+
+  remove(slot: string) { localStorage.removeItem(PREFIX + slot); localStorage.removeItem(PREFIX + slot + '_meta'); }
+  latest(): SaveMeta | null { return this.list()[0] ?? null; }
+}
+
+/** Upgrade older saves when the state shape changes. */
+function migrate(st: WorldState): WorldState {
+  st.merchantGold ??= {};
+  st.visited ??= [];
+  st.stats ??= { kills: 0, spellsCast: 0, potionsBrewed: 0, daysSurvived: 0 };
+  st.version = SAVE_VERSION;
+  return st;
+}

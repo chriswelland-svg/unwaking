@@ -1,0 +1,236 @@
+import * as THREE from 'three';
+import { Noise2D, clamp, distToSegment, lerp, lerpColor, smoothstep } from '../engine/math';
+import { CRATER, ISLAND_RADIUS, REGIONS, ROADS, SEA_LEVEL, SETTLEMENTS, WORLD_SIZE } from '../data/world';
+import type { RegionDef } from '../data/types';
+
+const GRID = 256;                       // quads per side
+const CELL = WORLD_SIZE / GRID;         // metres per quad
+const HALF = WORLD_SIZE / 2;
+const REGION_REACH: Record<string, number> = { heart: 0.62 };
+
+/**
+ * Procedural heightfield for the island. All gameplay queries (ground height, region, water) go
+ * through this class so collision matches the rendered mesh exactly.
+ */
+export class Terrain {
+  private n = new Noise2D(9071);
+  private n2 = new Noise2D(311);
+  heights = new Float32Array((GRID + 1) * (GRID + 1));
+  colors = new Float32Array((GRID + 1) * (GRID + 1) * 3);
+  mesh!: THREE.Mesh;
+  private settlementHeights = new Map<string, number>();
+
+  constructor() {
+    for (const s of SETTLEMENTS) this.settlementHeights.set(s.id, s.height ?? this.baseHeight(s.center[0], s.center[1]));
+    this.build();
+  }
+
+  // ───────── analytic height ─────────
+  regionWeights(x: number, z: number): number[] {
+    const wx = x + 55 * this.n.noise(x * 0.004, z * 0.004);
+    const wz = z + 55 * this.n.noise(x * 0.004 + 100, z * 0.004 + 100);
+    const d = REGIONS.map((r) => Math.hypot(wx - r.center[0], wz - r.center[1]) / (REGION_REACH[r.id] ?? 1));
+    const dmin = Math.min(...d);
+    const w = d.map((di) => Math.exp(-(di - dmin) / 32));
+    const sum = w.reduce((a, b) => a + b, 0);
+    return w.map((v) => v / sum);
+  }
+
+  regionAt(x: number, z: number): RegionDef {
+    const w = this.regionWeights(x, z);
+    let best = 0;
+    for (let i = 1; i < w.length; i++) if (w[i] > w[best]) best = i;
+    return REGIONS[best];
+  }
+
+  private regionHeight(r: RegionDef, x: number, z: number) {
+    const f = 0.006 * r.roughness;
+    switch (r.id) {
+      case 'ribs': return r.baseHeight + r.heightAmp * (this.n.ridged(x * 0.0045, z * 0.0045, 4) * 1.5 - 0.35) + 4 * this.n2.noise(x * 0.03, z * 0.03);
+      case 'salt': return r.baseHeight + r.heightAmp * this.n.fbm(x * f, z * f, 3) + 0.6 * this.n2.noise(x * 0.08, z * 0.08);
+      default: return r.baseHeight + r.heightAmp * this.n.fbm(x * f, z * f, 4) + 1.2 * this.n2.noise(x * 0.05, z * 0.05);
+    }
+  }
+
+  islandMask(x: number, z: number) {
+    const r = Math.hypot(x, z);
+    const a = Math.atan2(z, x);
+    const R = ISLAND_RADIUS * (1 + 0.07 * this.n.noise(Math.cos(a) * 1.6, Math.sin(a) * 1.6) + 0.03 * this.n2.noise(Math.cos(a) * 5, Math.sin(a) * 5));
+    return 1 - smoothstep(0.84, 1.0, r / R);
+  }
+
+  /** Height before settlement flattening. */
+  baseHeight(x: number, z: number) {
+    const w = this.regionWeights(x, z);
+    let h = 0;
+    for (let i = 0; i < REGIONS.length; i++) if (w[i] > 0.001) h += w[i] * this.regionHeight(REGIONS[i], x, z);
+    // crater
+    const cr = Math.hypot(x - CRATER.center[0], z - CRATER.center[1]);
+    if (cr < CRATER.radius * 1.6) {
+      const t = cr / CRATER.radius;
+      if (t < 1) h -= CRATER.depth * (1 - t * t);
+      h += 7 * Math.exp(-(((cr - CRATER.radius) / 22) ** 2));
+    }
+    const m = this.islandMask(x, z);
+    return lerp(-14, h, m);
+  }
+
+  heightFn(x: number, z: number) {
+    let h = this.baseHeight(x, z);
+    for (const s of SETTLEMENTS) {
+      const d = Math.hypot(x - s.center[0], z - s.center[1]);
+      if (d < s.radius + 30) {
+        const t = smoothstep(s.radius + 30, s.radius * 0.8, d);
+        h = lerp(h, this.settlementHeights.get(s.id)!, t);
+      }
+    }
+    // roads: gently smooth toward a local average
+    const rd = this.roadDistance(x, z);
+    if (rd < 6) {
+      const avg = (this.baseHeight(x + 6, z) + this.baseHeight(x - 6, z) + this.baseHeight(x, z + 6) + this.baseHeight(x, z - 6)) / 4;
+      if (avg > 1) h = lerp(h, Math.max(h, avg), 0.5 * (1 - rd / 6));
+    }
+    return h;
+  }
+
+  roadDistance(x: number, z: number) {
+    let best = Infinity;
+    for (const road of ROADS) {
+      for (let i = 0; i < road.length - 1; i++) {
+        const [ax, az] = road[i], [bx, bz] = road[i + 1];
+        if (x < Math.min(ax, bx) - 12 || x > Math.max(ax, bx) + 12 || z < Math.min(az, bz) - 12 || z > Math.max(az, bz) + 12) continue;
+        best = Math.min(best, distToSegment(x, z, ax, az, bx, bz));
+      }
+    }
+    return best;
+  }
+
+  // ───────── mesh ─────────
+  private build() {
+    const N = GRID + 1;
+    const pos = new Float32Array(N * N * 3);
+    const col = this.colors;
+    const c = new THREE.Color();
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const x = -HALF + i * CELL, z = -HALF + j * CELL;
+        const h = this.heightFn(x, z);
+        const k = j * N + i;
+        this.heights[k] = h;
+        pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z;
+      }
+    }
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const k = j * N + i;
+        const x = pos[k * 3], z = pos[k * 3 + 2], h = pos[k * 3 + 1];
+        c.setHex(this.groundColor(x, z, h, i, j));
+        col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
+      }
+    }
+    const idx: number[] = [];
+    for (let j = 0; j < GRID; j++) {
+      for (let i = 0; i < GRID; i++) {
+        const a = j * N + i, b = j * N + i + 1, cc = (j + 1) * N + i, d = (j + 1) * N + i + 1;
+        // v00=a, v10=b, v01=cc, v11=d  → (v00,v01,v11) & (v00,v11,v10)
+        idx.push(a, cc, d, a, d, b);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.name = 'terrain';
+  }
+
+  private groundColor(x: number, z: number, h: number, i: number, j: number): number {
+    const w = this.regionWeights(x, z);
+    let color = 0;
+    let first = true;
+    let acc = [0, 0, 0];
+    for (let r = 0; r < REGIONS.length; r++) {
+      if (w[r] < 0.01) continue;
+      const reg = REGIONS[r];
+      const t = clamp((h - reg.baseHeight + reg.heightAmp * 0.6) / (reg.heightAmp * 1.6 + 1), 0, 1);
+      const cc = t < 0.5 ? lerpColor(reg.colors[0], reg.colors[1], t * 2) : lerpColor(reg.colors[1], reg.colors[2], (t - 0.5) * 2);
+      acc[0] += ((cc >> 16) & 255) * w[r]; acc[1] += ((cc >> 8) & 255) * w[r]; acc[2] += (cc & 255) * w[r];
+      first = false;
+    }
+    if (!first) color = (Math.round(acc[0]) << 16) | (Math.round(acc[1]) << 8) | Math.round(acc[2]);
+    // slope → rock
+    const N = GRID + 1;
+    const hx = (i < GRID ? this.heights[j * N + i + 1] : h) - (i > 0 ? this.heights[j * N + i - 1] : h);
+    const hz = (j < GRID ? this.heights[(j + 1) * N + i] : h) - (j > 0 ? this.heights[(j - 1) * N + i] : h);
+    const slope = Math.hypot(hx, hz) / (2 * CELL);
+    if (slope > 0.55) color = lerpColor(color, 0x6a6460, clamp((slope - 0.55) * 2, 0, 0.8));
+    // beach / seabed
+    if (h < 2.2) color = lerpColor(color, 0xcdbb94, clamp((2.2 - h) / 2.2, 0, 1));
+    if (h < -1) color = lerpColor(0xcdbb94, 0x4a5a5a, clamp((-1 - h) / 8, 0, 1));
+    // roads
+    const rd = this.roadDistance(x, z);
+    if (rd < 3.5 && h > 0.5) color = lerpColor(color, 0x8a7458, 0.75 * (1 - rd / 3.5));
+    // settlements: trodden ground
+    for (const s of SETTLEMENTS) {
+      const d = Math.hypot(x - s.center[0], z - s.center[1]);
+      if (d < s.radius) color = lerpColor(color, 0x7a6a50, 0.25 * (1 - d / s.radius));
+    }
+    // noise speckle
+    const sp = this.n2.noise(x * 0.35, z * 0.35) * 0.08;
+    return lerpColor(color, sp > 0 ? 0xffffff : 0x000000, Math.abs(sp));
+  }
+
+  /** Ground height matching the rendered triangles. */
+  heightAt(x: number, z: number): number {
+    const fx = (x + HALF) / CELL, fz = (z + HALF) / CELL;
+    if (fx < 0 || fz < 0 || fx >= GRID || fz >= GRID) return -14;
+    const i = Math.floor(fx), j = Math.floor(fz);
+    const tx = fx - i, tz = fz - j;
+    const N = GRID + 1;
+    const h00 = this.heights[j * N + i], h10 = this.heights[j * N + i + 1];
+    const h01 = this.heights[(j + 1) * N + i], h11 = this.heights[(j + 1) * N + i + 1];
+    if (tz > tx) return h00 + (h11 - h01) * tx + (h01 - h00) * tz;
+    return h00 + (h10 - h00) * tx + (h11 - h10) * tz;
+  }
+
+  normalAt(x: number, z: number, out = new THREE.Vector3()) {
+    const e = 0.5;
+    return out.set(this.heightAt(x - e, z) - this.heightAt(x + e, z), 2 * e, this.heightAt(x, z - e) - this.heightAt(x, z + e)).normalize();
+  }
+
+  isWater(x: number, z: number) { return this.heightAt(x, z) < SEA_LEVEL - 0.3; }
+
+  settlementHeight(id: string) { return this.settlementHeights.get(id) ?? 0; }
+
+  /** Render a top-down map image (used by the map screen). */
+  renderMap(size = 512): HTMLCanvasElement {
+    const cv = document.createElement('canvas');
+    cv.width = size; cv.height = size;
+    const ctx = cv.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const N = GRID + 1;
+    for (let py = 0; py < size; py++) {
+      for (let px = 0; px < size; px++) {
+        const i = Math.min(GRID, Math.floor((px / size) * N)), j = Math.min(GRID, Math.floor((py / size) * N));
+        const k = j * N + i;
+        const h = this.heights[k];
+        let r = this.colors[k * 3] * 255, g = this.colors[k * 3 + 1] * 255, b = this.colors[k * 3 + 2] * 255;
+        // hill shading
+        const hl = i > 0 ? this.heights[k - 1] : h, hu = j > 0 ? this.heights[k - N] : h;
+        const shade = clamp(1 + ((h - hl) + (h - hu)) * 0.06, 0.6, 1.35);
+        r *= shade; g *= shade; b *= shade;
+        if (h < SEA_LEVEL) { const dep = clamp(-h / 14, 0, 1); r = lerp(70, 28, dep); g = lerp(100, 48, dep); b = lerp(110, 70, dep); }
+        // parchment tint
+        r = r * 0.75 + 0.25 * 200; g = g * 0.75 + 0.25 * 180; b = b * 0.75 + 0.25 * 140;
+        const o = (py * size + px) * 4;
+        img.data[o] = clamp(r, 0, 255); img.data[o + 1] = clamp(g, 0, 255); img.data[o + 2] = clamp(b, 0, 255); img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return cv;
+  }
+}
+
+export const TERRAIN_GRID = { GRID, CELL, HALF };
