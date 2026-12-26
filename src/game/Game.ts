@@ -388,9 +388,9 @@ export class Game {
   }
 
   /** Draw the current scene through the post-processing pipeline. */
-  draw(hands: boolean) {
+  draw(hands: boolean, time = performance.now() / 1000) {
     const sky = this.world.sky;
-    ENV.uTime.value = performance.now() / 1000;
+    ENV.uTime.value = time;
     ENV.uFogRange.value.set(this.fog.near, this.fog.far);
     ENV.uFogCol.value.copy(this.fog.color);
     if (!this.currentCell?.interior) this.world.updateView(this.camera.position);
