@@ -4,6 +4,8 @@ A first-person, open-world, alien-fantasy RPG in the tradition of Morrowind and 
 Laughless Saint*. The island of Vhal is the corpse of a fallen god; its heart still beats once a day.
 You are a convict ("Tithe") washed ashore, and the only person on the island who does not dream.
 
+**[Watch the trailer](https://github.com/chriswelland-svg/unwaking/releases/download/v0.3.0/unwaking-trailer.mp4)** (100 seconds, 25 MB MP4)
+
 ## Run it
 
 ```powershell
