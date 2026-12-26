@@ -27,8 +27,9 @@ This produces a static build in `dist/` that you can host anywhere or wrap with 
 - **Interiors:** 14 rooms (homes, tavern, inn, chapel, forge, spell shop, tents, offices) and a
   procedurally generated dungeon (the Ossuary of the First Rib) with a boss.
 - **Character:** 4 peoples, 6 callings, 6 omens, 8 attributes, 18 use-based skills, Morrowind-style levelling.
-- **Combat:** charge-and-release melee (hits always land), blocking, bows with real arrows, spell
-  projectiles with area effects, sneak attacks, enemy wind-up telegraphs, ranged casters, fleeing.
+- **Combat:** decided by build, gear and preparation. Attack against evasion, slashing, piercing and crushing damage,
+  creature weaknesses you learn, weapon coatings, wards, shields, 44 perks, bows, sneak attacks, and enemies that
+  lunge, circle and call their kin.
 - **Magic:** 29 effects, 37 spells, powers and abilities, a **spellmaker**, and 4-effect ingredient
   **alchemy**.
 - **Society:** 27 NPCs (20 named characters plus guards and miners) with schedules, topic dialogue with hyperlinks (45 topics, 330 lines,
@@ -77,9 +78,9 @@ while the dev server runs, open the console and run `await game.recordTrailer()`
 
 ## Controls
 
-WASD move · Mouse look · Shift run/walk · Space jump · C sneak · Q autorun
+WASD move · Mouse look · Shift sprint · Caps Lock walk/run · Space jump · C sneak · Q autorun
 LMB attack (hold to charge) · RMB block · F draw/sheathe · R cast · E interact
-Tab/I pack · J journal · M map · K character · P spells · T rest · Esc menu
+1–6 quick keys · Tab/I pack · J journal · M map · K character · P spells · T rest · Esc menu
 
 ## Docs
 

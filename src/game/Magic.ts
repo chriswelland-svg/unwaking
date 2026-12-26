@@ -7,13 +7,26 @@ import { clamp } from '../engine/math';
 import { itemDef, spellDef } from './State';
 import type { Actor } from './Actor';
 
+const p100 = (skill: number) => skill / 100;
+
 export class Magic {
-  successChance(spell: SpellDef): number {
-    const p = G.player;
-    if (spell.kind === 'power') return 100;
-    const school = spellSchool(spell);
-    const cost = spellCost(spell);
-    return clamp(p.skill(school) * 2 + p.attr('willpower') / 5 + p.attr('luck') / 10 - cost * 1.1 + 35, 5, 100);
+  /** Magicka the player pays. Skill and will bring it down, heavy armour gets in the way. Casting never fails. */
+  costOf(spell: SpellDef): number {
+    const p = G.player, cls = p.armorClass();
+    let mult = clamp(1.45 - p.skill(spellSchool(spell)) / 110 - p.attr('willpower') / 400, 0.5, 1.45);
+    if (cls === 'heavy' && !p.has('conditioned')) mult *= 1.25;
+    if (cls === 'none' && p.has('clearCurrent')) mult *= 0.85;
+    return Math.max(1, Math.round(spellCost(spell) * mult));
+  }
+
+  /** Strength of harm and healing: 1.0 at skill 30, 1.7 at 100. */
+  power(spell: SpellDef): number { return 0.7 + p100(G.player.skill(spellSchool(spell))); }
+
+  /** How strongly one effect lands when its spell is cast at `power`. */
+  scaleFor(e: EffectInstance, power: number): number {
+    if ((e.effect === 'calm' || e.effect === 'frenzy') && G.player.has('deeperLull')) return (e.magnitude + 3) / e.magnitude;
+    if ((e.effect === 'shield' || e.effect.startsWith('resist')) && G.player.has('thickWards')) return 1.5;
+    return EFFECT_BY_ID[e.effect].school === 'destruction' || e.effect === 'drainLucidity' || e.effect.startsWith('restore') ? power : 1;
   }
 
   castReadied() {
@@ -28,32 +41,30 @@ export class Magic {
     if (spell.kind === 'power') {
       if (G.state.powersUsed[id] === day) { G.ui.message(`You have already used ${spell.name} today.`); return; }
       G.state.powersUsed[id] = day;
-      this.release(spell, true);
+      this.release(spell, true, 1);
       return;
     }
-    const cost = spellCost(spell);
+    const cost = this.costOf(spell);
     if (p.magicka < cost) { G.ui.message('You do not have enough magicka.'); audio.play('castFail'); return; }
-    if (Math.random() * 100 > this.successChance(spell)) {
-      p.magicka -= cost * 0.5;
-      p.castAnim = 0;
-      G.ui.message('Your spell fizzles.');
-      audio.play('castFail');
-      return;
-    }
     p.magicka -= cost;
-    this.release(spell, false);
+    this.release(spell, false, this.power(spell));
     p.exercise(spellSchool(spell), 1);
     G.state.stats.spellsCast++;
   }
 
-  private release(spell: SpellDef, power: boolean) {
+  private release(spell: SpellDef, power: boolean, strength: number) {
     const p = G.player;
     p.castAnim = 0;
     const self = spell.effects.filter((e) => e.range === 'self');
     const touch = spell.effects.filter((e) => e.range === 'touch');
-    const target = spell.effects.filter((e) => e.range === 'target');
+    const wider = p.has('widerRuin') ? 2 : 0;
+    const target = spell.effects.filter((e) => e.range === 'target').map((e) => (wider && EFFECT_BY_ID[e.effect].school === 'destruction' ? { ...e, area: (e.area ?? 0) + wider } : e));
     if (self.length) {
-      p.applyEffects(self, spell.id, p);
+      for (const e of self) {
+        const longer = !power && p.has('lastingShape') && EFFECT_BY_ID[e.effect].school === 'alteration';
+        p.applyEffect(longer ? { ...e, duration: e.duration * 1.5 } : e, spell.id, p, this.scaleFor(e, strength));
+        if (e.effect === 'restoreHealth' && p.has('cleansingHand')) { p.chill = 0; p.effects = p.effects.filter((x) => x.remaining === Infinity || (x.effect !== 'poison' && x.effect !== 'fireDamage')); }
+      }
       audio.play('cast', 0.6, 1.2);
       G.particles.burst(p.pos.clone().setY(p.pos.y + 1), EFFECT_BY_ID[self[0].effect].color, 14, 1.5, 2);
     }
@@ -61,7 +72,7 @@ export class Magic {
       const victim = this.touchTarget();
       audio.play('cast', 0.6, 0.9);
       if (victim) {
-        victim.applyEffects(touch, spell.id, p);
+        for (const e of touch) victim.applyEffect(e, spell.id, p, this.scaleFor(e, strength));
         G.particles.burst(victim.pos.clone().setY(victim.pos.y + 1), EFFECT_BY_ID[touch[0].effect].color, 16, 3);
         if (touch.some((e) => EFFECT_BY_ID[e.effect].harmful)) victim.provoke(p);
         G.ui.showTarget(victim);
@@ -71,7 +82,7 @@ export class Magic {
       const dir = G.lookDir();
       const from = G.camera.position.clone().addScaledVector(dir, 0.6);
       from.y -= 0.15;
-      G.combat.castProjectile(p, { ...spell, effects: target }, from, dir);
+      G.combat.castProjectile(p, { ...spell, effects: target }, from, dir, strength);
     }
     if (power) G.ui.message(`You call upon ${spell.name}.`);
   }
@@ -140,6 +151,7 @@ export class Magic {
       const def = EFFECT_BY_ID[eff];
       const mag = def.hasMagnitude ? Math.max(1, Math.round(power / (def.baseCost > 4 ? 2 : 1) * (eff.startsWith('restore') ? 1.4 : 0.6))) : 1;
       const dur = def.hasDuration && !eff.startsWith('restore') ? Math.round(power * 2) : 0;
+      if (def.harmful && def.hasDuration) { out.push({ effect: eff, magnitude: Math.max(1, Math.round(power / 8)), duration: 5, range: 'touch' }); continue; } // meant for a weapon
       out.push({ effect: eff, magnitude: mag, duration: dur, range: 'self', attribute: attr as EffectInstance['attribute'] });
     }
     return out;

@@ -64,6 +64,7 @@ export type EffectId =
   | 'fireDamage' | 'frostDamage' | 'shockDamage' | 'poison' | 'damageStamina' | 'drainLucidity'
   | 'restoreHealth' | 'restoreMagicka' | 'restoreStamina' | 'restoreLucidity'
   | 'fortifyAttribute' | 'fortifySkill' | 'fortifyHealth' | 'shield'
+  | 'resistFire' | 'resistFrost' | 'resistShock' | 'resistPoison'
   | 'feather' | 'jump' | 'swiftSwim' | 'waterWalking' | 'levitate' | 'speed'
   | 'light' | 'nightEye' | 'detectLife'
   | 'calm' | 'frenzy' | 'dreamwalk' | 'mark' | 'recall' | 'burden';
@@ -133,6 +134,7 @@ export interface ItemDef {
     speed: number;        // swings per second at full stamina (~0.8–1.6)
     reach: number;        // metres
     twoHanded?: boolean;
+    type?: PhysicalType;  // default: blades slash, daggers and spears pierce, blunt crushes
   };
   armor?: { slot: EquipSlot; rating: number; weightClass: 'light' | 'heavy' };
   shield?: { rating: number; weightClass: 'light' | 'heavy' };
@@ -155,6 +157,25 @@ export type CreatureModel =
 
 export interface LootEntry { item: string; chance: number; min?: number; max?: number }
 
+/** What a weapon or a body does to flesh and shell. */
+export type PhysicalType = 'slash' | 'crush' | 'pierce';
+export type ResistKey = 'fire' | 'frost' | 'shock' | 'poison' | 'physical' | PhysicalType;
+
+/** One melee move. `windup` and `damage` multiply the creature's own numbers; distances are in metres. */
+export interface AttackDef {
+  id: string;
+  windup: number;
+  damage: number;
+  weight: number;         // relative chance of being picked
+  reach?: number;         // added to the creature's attackRange
+  min?: number;           // only used beyond this distance
+  lunge?: number;         // how far the strike carries the attacker
+  arc?: number;           // minimum facing dot to connect (default 0.4; lower = wider)
+  aoe?: boolean;          // hits everyone around the attacker
+  recover?: number;       // seconds of recovery (default 0.45)
+  follow?: number;        // chance of a quick second strike
+}
+
 export interface CreatureDef {
   id: string;
   name: string;
@@ -175,8 +196,10 @@ export interface CreatureDef {
   ranged?: { spell: string; range: number; cooldown: number };
   loot?: LootEntry[];
   gold?: [number, number];
-  resist?: Partial<Record<'fire' | 'frost' | 'shock' | 'poison' | 'physical', number>>; // 0..1
+  resist?: Partial<Record<ResistKey, number>>; // 1 = immune, negative = weak; adds to the body's own (bodies.ts)
   dream?: boolean;        // dream creature: hits also drain lucidity
+  attacks?: AttackDef[];  // overrides the default moves for this model
+  poise?: number;         // punishment taken before staggering (default from level and size)
   flees?: number;         // flees below this health fraction
   description?: string;
   onDeath?: Action[];

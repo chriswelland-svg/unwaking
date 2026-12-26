@@ -25,7 +25,7 @@ src/
     Player.ts             first-person controller, inventory/equipment, skill training, lucidity
     Actor.ts / Actors.ts  NPC & creature AI state machine, schedules, respawn, corpses
     Combat.ts             melee resolution, arrows, spell projectiles, particles
-    Magic.ts              casting, success chance, powers, spellmaking, alchemy
+    Magic.ts              casting, cost and power, powers, spellmaking, alchemy
     Stats.ts              character creation, use-based skill growth, level-ups
     Script.ts             Conditions & Actions interpreter (the content language)
     Quests.ts             stages, journal, event hooks
@@ -73,6 +73,8 @@ generation to a worker.
 | New prop | `PropKind` in types + a case in `Models.propGeometry` |
 | New creature body | `CreatureModel` + a case in `Models.creatureRig` |
 | New building style | `BuildingStyle` + a case in `Models.buildingModel` |
+| New enemy move or body resistance | `data/bodies.ts`, or `attacks` / `resist` on one creature |
+| New perk | an entry in `data/perks.ts` + a `player.has('id')` check where it applies |
 | New magic effect | `EffectId` + `EFFECTS` entry + handling in `Combatant`/`Player`/`Actor` hooks |
 | New screen | function in `ui/Screens.ts`, open it with `ui.push(...)` |
 | Real art | replace builders in `Models.ts` with GLTF loads; gameplay code is unaffected |

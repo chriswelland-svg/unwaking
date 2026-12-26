@@ -2,7 +2,7 @@
 import type { WorldState } from './State';
 
 const PREFIX = 'unwaking_save_';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 export interface SaveMeta { slot: string; name: string; level: number; cell: string; time: number; saved: number }
 
@@ -46,6 +46,11 @@ function migrate(st: WorldState): WorldState {
   st.merchantGold ??= {};
   st.visited ??= [];
   st.stats ??= { kills: 0, spellsCast: 0, potionsBrewed: 0, daysSurvived: 0 };
+  // version 2: perks, quick slots, coatings, bestiary
+  st.bestiary ??= {};
+  st.player.perks ??= [];
+  st.player.hotbar ??= [null, null, null, null, null, null];
+  st.player.coating ??= null;
   st.version = SAVE_VERSION;
   return st;
 }

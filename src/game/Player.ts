@@ -3,7 +3,7 @@
  * lucidity, and constant effects from abilities and enchanted gear.
  */
 import * as THREE from 'three';
-import type { AttributeId, EffectId, EquipSlot, ItemDef, SkillId } from '../data/types';
+import type { AttributeId, EffectId, EquipSlot, ItemDef, ResistKey, SkillId } from '../data/types';
 import { Combatant, type DamageKind } from './Combatant';
 import { G } from './ctx';
 import { clamp, wrapAngle } from '../engine/math';
@@ -13,11 +13,14 @@ import { invAdd, invCount, invRemove, itemDef, spellDef, type PlayerState } from
 import { canLevel, maxMagickaOf, maxStaminaOf, omenDef, raiseSkill, xpNeeded } from './Stats';
 import { SKILL_BY_ID } from '../data/character';
 import { EFFECT_BY_ID } from '../data/magic';
+import type { PerkId } from '../data/perks';
 import type { Actor } from './Actor';
 
 const GRAVITY = 19;
 const EYE = 1.62;
 const EYE_SNEAK = 1.15;
+const JUMP_SPEED = 6; // clears a little under a metre
+const COATING_HITS = 8;
 
 export class Player extends Combatant {
   readonly isPlayer = true;
@@ -36,6 +39,13 @@ export class Player extends Combatant {
   private swingCharge = 0;
   private swingHitDone = true;
   castAnim = -1;
+  sprinting = false;
+  private sprintGrace = 0;
+  private staminaDelay = 0;
+  private jumpBuffer = 0;
+  private coyote = 0;
+  private airJumped = false;
+  private queued = 0;
   private stepTimer = 0;
   private fallStartY = 0;
   private airborne = false;
@@ -54,6 +64,7 @@ export class Player extends Combatant {
     this.pos.set(ps.pos[0], ps.pos[1], ps.pos[2]);
     this.yaw = ps.yaw;
     this.dead = false;
+    this.swing = -1; this.charging = false; this.chill = 0; this.lastAttacker = null;
     this.effects = [];
     this.rebuildConstantEffects();
     this.recalcMax();
@@ -71,6 +82,45 @@ export class Player extends Combatant {
 
   attr(a: AttributeId) { return Math.max(0, this.ps.attributes[a] + this.effectMag('fortifyAttribute', a)); }
   skill(s: SkillId) { return Math.max(0, this.ps.skills[s] + this.effectMag('fortifySkill', undefined, s)); }
+
+  has(perk: PerkId) { return this.ps.perks.includes(perk); }
+
+  /** The kind of armour being worn, judged by the cuirass and otherwise by whatever is on. */
+  armorClass(): 'heavy' | 'light' | 'none' {
+    const worn = (['chest', 'legs', 'head', 'hands', 'feet'] as EquipSlot[]).map((s) => this.ps.equipped[s] && itemDef(this.ps.equipped[s]!, G.state)?.armor).filter((a) => !!a);
+    return worn[0]?.weightClass ?? 'none';
+  }
+  attackRating(skill: SkillId) { return (this.skill(skill) + this.attr('agility') / 5 + this.attr('luck') / 10) * (0.75 + 0.25 * this.stamina / this.maxStamina); }
+  evasion() {
+    const cls = this.armorClass();
+    let e = this.attr('agility') / 5 + this.attr('luck') / 10 + this.attr('speed') / 20;
+    if (cls === 'none') e += this.skill('unarmored') * 0.5 + (this.has('openStance') ? 18 : 0);
+    if (cls === 'light') e += this.skill('lightArmor') * 0.25 + (this.has('lightStep') ? 12 : 0);
+    if (cls === 'heavy' && !this.has('conditioned')) e -= 12;
+    return e - Math.min(1, this.carriedWeight() / this.capacity()) * 12;
+  }
+  /** Chance of a critical hit with a weapon skill, in percent. */
+  critChance(skill: SkillId) {
+    return 2 + this.attr('luck') / 10 + this.skill(skill) / 12 + (skill === 'blade' && this.has('duelist') ? 10 : 0) + (skill === 'marksman' && this.has('keenEye') ? 20 : 0);
+  }
+  /** Chance to catch a blow on a shield without raising it, in percent. */
+  shieldChance() { return this.ps.equipped.shield ? 5 + this.skill('block') * 0.35 + this.attr('agility') * 0.05 + (this.has('readyShield') ? 15 : 0) : 0; }
+  spendStamina(n: number) { this.stamina = Math.max(0, this.stamina - n); this.staminaDelay = 0.5; }
+  /** Moving at a sprint, or only just out of one. */
+  get runningStart() { return this.sprintGrace > 0; }
+
+  override die(killer: Combatant | null) {
+    const day = Math.floor(G.state.time / 24);
+    if (!this.dead && this.has('lastBreath') && G.state.powersUsed.perk_last_breath !== day) {
+      G.state.powersUsed.perk_last_breath = day;
+      this.health = this.maxHealth * 0.25;
+      this.effects = this.effects.filter((e) => e.remaining === Infinity || !EFFECT_BY_ID[e.effect].harmful);
+      G.ui.message('You should have died. You did not.', 'dream');
+      audio.play('pulse', 0.6);
+      return;
+    }
+    super.die(killer);
+  }
 
   recalcMax() {
     this.maxHealthBase = this.ps.healthBase;
@@ -100,6 +150,7 @@ export class Player extends Combatant {
   carriedWeight() {
     let w = 0;
     for (const e of this.ps.inventory) w += (itemDef(e.item, G.state)?.weight ?? 0) * e.count;
+    if (this.has('wornIn')) for (const id of Object.values(this.ps.equipped)) { const d = id && itemDef(id, G.state); if (d && d.armor?.weightClass === 'heavy') w -= d.weight / 2; }
     return Math.max(0, w - this.effectMag('feather') + this.effectMag('burden'));
   }
   capacity() { return this.attr('strength') * 5; }
@@ -122,6 +173,7 @@ export class Player extends Combatant {
     if (slot === 'weapon' && d.weapon?.twoHanded) this.unequip('shield');
     if (slot === 'shield') { const w = this.ps.equipped.weapon ? itemDef(this.ps.equipped.weapon, G.state) : undefined; if (w?.weapon?.twoHanded) this.unequip('weapon'); }
     // armour and clothing share body slots: equipping armour replaces clothing in that slot
+    if (slot === 'weapon' && this.ps.equipped.weapon !== item) this.ps.coating = null;
     this.ps.equipped[slot] = item;
     if (slot === 'weapon') { this.weaponDrawn = true; G.viewModel.rebuild(); }
     if (slot === 'shield') G.viewModel.rebuild();
@@ -144,9 +196,11 @@ export class Player extends Combatant {
   use(item: string) {
     const d = itemDef(item, G.state);
     if (!d) return;
+    if (d.type === 'potion' && d.effects?.length && d.effects.every((e) => EFFECT_BY_ID[e.effect].harmful)) { this.coatWeapon(d); return; }
     if (d.type === 'potion' || d.type === 'food') {
       this.removeItem(item, 1);
-      this.applyEffects(d.effects ?? [], item, this);
+      const strong = d.type === 'potion' && this.has('strongBrew');
+      for (const e of d.effects ?? []) this.applyEffect(e, item, this, strong && e.effect.startsWith('restore') ? 1.25 : 1);
       audio.play(d.type === 'potion' ? 'drink' : 'eat');
       G.ui.message(`You ${d.type === 'potion' ? 'drink' : 'eat'} the ${d.name}.`);
       return;
@@ -165,6 +219,18 @@ export class Player extends Combatant {
     if (this.slotOf(d)) { if (this.isEquipped(item)) this.unequip(this.slotOf(d)!); else this.equip(item); return; }
     // misc items (relics, keys, letters): scripts decide what using them does
     G.quests.fire('use', item);
+  }
+
+  /** Poisons go on the weapon (or the arrows), not down the throat. */
+  private coatWeapon(d: ItemDef) {
+    const w = this.weaponDef();
+    if (!w) { G.ui.message('You need a weapon in hand to coat.'); return; }
+    this.removeItem(d.id, 1);
+    const hits = COATING_HITS * (this.has('lingeringVenom') ? 2 : 1);
+    this.ps.coating = { name: d.name, hits, effects: d.effects!.map((e) => ({ ...e, magnitude: Math.min(e.magnitude, 12), duration: Math.min(e.duration, 6), range: 'touch' })) };
+    this.exercise('alchemy', 0.5);
+    audio.play('drink', 0.5, 0.7);
+    G.ui.message(`You coat your ${w.name} with ${d.name} (${hits} hits).`);
   }
 
   /** Constant effects from origin/omen abilities and enchanted equipment. */
@@ -186,7 +252,7 @@ export class Player extends Combatant {
     for (const slot of ['head', 'chest', 'legs', 'hands', 'feet'] as EquipSlot[]) {
       const id = this.ps.equipped[slot];
       const d = id ? itemDef(id, G.state) : null;
-      if (d?.armor) { const sk = d.armor.weightClass === 'heavy' ? 'heavyArmor' : 'lightArmor'; ar += d.armor.rating * (0.45 + this.skill(sk) / 70); }
+      if (d?.armor) { const sk = d.armor.weightClass === 'heavy' ? 'heavyArmor' : 'lightArmor'; ar += d.armor.rating * (0.45 + this.skill(sk) / 70) * (sk === 'lightArmor' && this.has('secondSkin') ? 1.3 : 1); }
       else empty++;
     }
     const sh = this.ps.equipped.shield ? itemDef(this.ps.equipped.shield, G.state) : null;
@@ -195,7 +261,17 @@ export class Player extends Combatant {
     return ar;
   }
 
-  override resist(kind: DamageKind) { return kind === 'physical' ? 0 : this.attr('willpower') / 500; }
+  override resist(kind: ResistKey | DamageKind) {
+    const mind = this.attr('willpower') / 500;
+    switch (kind) {
+      case 'fire': return Math.min(0.85, mind + this.effectMag('resistFire') / 100);
+      case 'frost': return Math.min(0.85, mind + this.effectMag('resistFrost') / 100);
+      case 'shock': return Math.min(0.85, mind + this.effectMag('resistShock') / 100);
+      case 'poison': return Math.min(0.85, this.attr('endurance') / 500 + this.effectMag('resistPoison') / 100);
+      case 'physical': return this.armorClass() === 'heavy' && this.has('immovable') ? 0.15 : 0;
+      default: return 0;
+    }
+  }
 
   // ───────────────────────── skills ─────────────────────────
   exercise(s: SkillId, amount = 1) {
@@ -244,7 +320,7 @@ export class Player extends Combatant {
 
   changeLucidity(delta: number) {
     const ps = this.ps;
-    if (delta < 0) delta *= 1 - (omenDef(ps.omen).lucidityResist ?? 0);
+    if (delta < 0) delta *= (1 - (omenDef(ps.omen).lucidityResist ?? 0)) * (this.has('lucidMind') ? 0.7 : 1);
     ps.lucidity = clamp(ps.lucidity + delta, 0, 100);
     if (ps.lucidity <= 0) G.onDreamDeath();
     for (const th of [50, 25, 10]) {
@@ -277,9 +353,9 @@ export class Player extends Combatant {
     this.maxHealthBase = ps.healthBase;
     // regen
     const encRatio = this.carriedWeight() / this.capacity();
-    const staminaRegen = (2.5 + this.attr('endurance') / 12) * (this.charging || this.blocking ? 0.2 : 1);
-    this.restoreStamina(staminaRegen * dt);
-    this.restoreMagicka(this.maxMagicka * 0.0035 * (this.attr('willpower') / 50) * dt);
+    if (this.staminaDelay > 0) this.staminaDelay -= dt;
+    else this.restoreStamina((6 + this.attr('endurance') / 10) * (this.charging || this.blocking ? 0.25 : 1) * dt);
+    this.restoreMagicka(this.maxMagicka * (this.inCombatTimer > 0 ? 0.006 : 0.012) * (0.5 + this.attr('willpower') / 100) * dt);
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 2);
 
     // look
@@ -307,11 +383,18 @@ export class Player extends Combatant {
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = fx * cos + fz * sin, wz = -fx * sin + fz * cos;
 
-    const running = controls && (this.alwaysRun !== input.isDown('run')) && !this.sneaking && this.stamina > 1;
+    const running = controls && this.alwaysRun && !this.sneaking;
+    this.sprinting = controls && moving && fz <= 0 && input.isDown('run') && encRatio <= 1 && !this.swimming && !this.sneaking && !this.charging && !this.blocking && this.stamina > (this.sprinting ? 0 : 12);
+    this.sprintGrace = this.sprinting ? 0.4 : Math.max(0, this.sprintGrace - dt);
     const spd = this.attr('speed');
     let speed = 2.6 * (1 + (spd - 40) / 120) * (1 + this.effectMag('speed') / 100);
     if (running) speed *= 1.65 + this.skill('athletics') / 220;
-    if (this.sneaking) speed *= 0.55;
+    if (this.sprinting) speed *= running ? 1.45 : 2.3;
+    if (this.sneaking) speed *= this.has('softTread') ? 0.85 : 0.6;
+    speed *= 1 - 0.3 * Math.max(0, fz); // nobody backs away as fast as they charge
+    if (this.blocking) speed *= 0.6;
+    else if (this.charging && !(this.has('steadyDraw') && this.weaponDef()?.weapon?.class === 'bow')) speed *= 0.75;
+    if (this.chill > 0) speed *= 0.65;
     if (encRatio > 1) { speed = 0; if (moving && controls && Math.random() < dt) G.ui.message('You are carrying too much to move.'); }
     else speed *= 1 - encRatio * 0.35;
 
@@ -334,7 +417,10 @@ export class Player extends Combatant {
     this.vel.x += (wx * speed - this.vel.x) * Math.min(1, accel * dt);
     this.vel.z += (wz * speed - this.vel.z) * Math.min(1, accel * dt);
 
-    // vertical
+    // vertical (a jump pressed just before landing, or just after leaving a ledge, still counts)
+    this.coyote = this.onGround ? 0.12 : this.coyote - dt;
+    this.jumpBuffer = controls && input.wasPressed('jump') ? 0.12 : this.jumpBuffer - dt;
+    if (this.onGround) this.airJumped = false;
     if (levitating) {
       let vy = 0;
       if (controls && input.isDown('jump')) vy = 4;
@@ -347,9 +433,12 @@ export class Player extends Combatant {
       if (controls && input.isDown('jump')) this.vel.y = 1.5;
       this.airborne = false;
     } else {
-      if (this.onGround && controls && input.wasPressed('jump') && this.stamina > 5 && encRatio <= 1) {
-        this.vel.y = 4.6 + this.skill('acrobatics') / 45 + this.effectMag('jump') * 0.35;
-        this.stamina -= 5;
+      const airStep = !this.onGround && this.coyote <= 0 && !this.airJumped && this.has('airStep');
+      if (this.jumpBuffer > 0 && (this.coyote > 0 || airStep) && this.stamina > 5 && encRatio <= 1) {
+        this.vel.y = JUMP_SPEED + this.skill('acrobatics') / 45 + this.effectMag('jump') * 0.35;
+        if (airStep) { this.airJumped = true; this.fallStartY = this.pos.y; }
+        this.jumpBuffer = 0; this.coyote = 0;
+        this.spendStamina(5);
         this.exercise('acrobatics', 0.12);
         audio.play('jump', 0.5);
         this.onGround = false;
@@ -377,8 +466,9 @@ export class Player extends Combatant {
     if (ny <= ground) {
       if (this.airborne && !this.swimming) {
         const fall = this.fallStartY - ground;
-        if (fall > 6.5) {
-          const dmg = (fall - 6.5) * 6 * (1 - this.skill('acrobatics') / 160);
+        const safe = this.has('softLanding') ? 9.75 : 6.5;
+        if (fall > safe) {
+          const dmg = (fall - safe) * 6 * (1 - this.skill('acrobatics') / 160);
           this.takeDamage(dmg, 'physical', null, { ignoreArmor: true });
           this.exercise('acrobatics', 1);
         }
@@ -400,11 +490,12 @@ export class Player extends Combatant {
 
     // stamina & training from movement
     if (movedDist > 0.001 && this.onGround) {
-      if (running) { this.stamina = Math.max(0, this.stamina - dt * 2.5); this.exercise('athletics', movedDist * 0.006); }
+      if (this.sprinting) this.spendStamina(dt * (this.has('longStride') ? 5 : 10));
+      if (running || this.sprinting) this.exercise('athletics', movedDist * 0.006);
       if (this.sneaking && G.actors.active.some((a) => !a.dead && a.pos.distanceTo(this.pos) < 14)) this.exercise('sneak', movedDist * 0.02);
       this.stepTimer -= movedDist;
       if (this.stepTimer <= 0) {
-        this.stepTimer = running ? 2.1 : 1.6;
+        this.stepTimer = this.sprinting ? 2.6 : running ? 2.1 : 1.6;
         const wood = cell.interior || ground > cell.groundFn(nx, nz) + 0.2;
         audio.play(wood ? 'stepWood' : 'step', this.sneaking ? 0.25 : 0.6, 0.9 + Math.random() * 0.2);
       }
@@ -424,11 +515,11 @@ export class Player extends Combatant {
     const isBow = w?.weapon?.class === 'bow';
     if (controls && input.wasPressed('ready')) { this.weaponDrawn = !this.weaponDrawn; audio.play('swing', 0.2, 0.6); }
     this.blocking = controls && this.weaponDrawn && !isBow && input.mouseDown(2) && this.swing < 0 && !this.charging;
-    if (this.blocking) this.stamina = Math.max(0, this.stamina - dt * 1.5);
-
-    if (controls && input.mousePressed(0)) {
+    if (this.queued > 0) this.queued -= dt;
+    if (controls && input.mousePressed(0) && this.weaponDrawn && this.swing >= 0) this.queued = 0.3; // clicked a little early
+    if (controls && (input.mousePressed(0) || (this.queued > 0 && this.swing < 0))) {
       if (!this.weaponDrawn) { this.weaponDrawn = true; audio.play('swing', 0.2, 0.6); }
-      else if (this.swing < 0) { this.charging = true; this.charge = 0; }
+      else if (this.swing < 0) { this.charging = true; this.charge = 0; this.queued = 0; }
     }
     if (this.charging) {
       this.charge = Math.min(1, this.charge + dt * (isBow ? 1.3 : 1.6));
@@ -451,8 +542,7 @@ export class Player extends Combatant {
   private startSwing(charge: number) {
     const w = this.weaponDef();
     const weight = w?.weight ?? 2;
-    const cost = (3 + weight * 0.45) * (0.5 + charge);
-    this.stamina = Math.max(0, this.stamina - cost);
+    this.spendStamina((5 + weight * 0.5) * (0.5 + charge));
     this.swing = 0;
     this.swingCharge = charge;
     this.swingHitDone = false;
@@ -471,11 +561,11 @@ export class Player extends Combatant {
       if (next) this.ps.equipped.ammo = next.item;
     }
     const base = (w.weapon!.damage[0] + Math.random() * (w.weapon!.damage[1] - w.weapon!.damage[0])) + (ammo.ammo!.damage[0] + Math.random() * (ammo.ammo!.damage[1] - ammo.ammo!.damage[0]));
-    const dmg = base * (0.3 + charge * 0.9) * (0.6 + this.skill('marksman') / 100) * (0.8 + this.attr('agility') / 250);
+    const dmg = base * (0.3 + charge * 1.1) * (0.6 + this.skill('marksman') / 100) * (0.8 + this.attr('agility') / 250);
     const dir = G.lookDir();
     const from = G.camera.position.clone().addScaledVector(dir, 0.5);
-    G.combat.fireArrow(this, from, dir, dmg, 25 + charge * 30, ammoId);
-    this.stamina = Math.max(0, this.stamina - 4);
+    G.combat.fireArrow(this, from, dir, dmg, 25 + charge * 30, ammoId, charge > 0.95 && this.has('throughShot'));
+    this.spendStamina(6);
     this.swing = 0; this.swingHitDone = true;
     audio.play('bow');
   }

@@ -12,8 +12,11 @@ import { FACTION_BY_ID } from '../data/creatures';
 import { QUEST_BY_ID } from '../game/Quests';
 import { ALL_QUESTS as QUESTS } from '../data/packs';
 import { SETTLEMENTS, TRAVEL_POINTS, WORLD_SIZE } from '../data/world';
-import { attrMultiplier, applyLevelUp, callingDef, newPlayerState, skillRank, xpNeeded } from '../game/Stats';
+import { attrMultiplier, applyLevelUp, callingDef, healthPerLevel, newPlayerState, skillRank, xpNeeded } from '../game/Stats';
 import type { DialogueChoice } from '../data/types';
+import { weaponType } from '../game/Combat';
+import { PERKS } from '../data/perks';
+import { canTakePerk, perkPoints } from '../game/Stats';
 import { checkAll, run } from '../game/Script';
 
 // ───────────────────────── helpers ─────────────────────────
@@ -43,6 +46,8 @@ export function itemLines(ui: UI, d: ItemDef): string[] {
   const g = ui.game;
   const out: string[] = [];
   if (d.weapon) out.push(`${d.weapon.class === 'bow' ? 'Bow' : SKILL_BY_ID[d.weapon.class as SkillId]?.name ?? d.weapon.class}${d.weapon.twoHanded ? ', two-handed' : ''}`, `Damage ${d.weapon.damage[0]}–${d.weapon.damage[1]}  ·  Reach ${d.weapon.reach || '—'}  ·  Speed ${d.weapon.speed}`);
+  if (d.weapon) out.push(`${{ slash: 'Slashing', crush: 'Crushing', pierce: 'Piercing' }[weaponType(d)]} damage`);
+  if (d.type === 'potion' && d.effects?.length && d.effects.every((e) => EFFECT_BY_ID[e.effect].harmful)) out.push('Weapon coating: use it to coat the weapon in your hand');
   if (d.armor) out.push(`${d.armor.weightClass === 'heavy' ? 'Heavy' : 'Light'} armour (${d.armor.slot})`, `Armour rating ${d.armor.rating}`);
   if (d.shield) out.push(`${d.shield.weightClass === 'heavy' ? 'Heavy' : 'Light'} shield`, `Armour rating ${d.shield.rating}`);
   if (d.clothing) out.push(`Clothing (${d.clothing.slot})`);
@@ -188,6 +193,7 @@ export function inventoryScreen(ui: UI): Screen {
       const eq = p.isEquipped(e.item);
       const row = h('div', {
         class: `row ${eq ? 'equipped' : ''}`,
+        onmouseenter: () => { ui.hovered = `item:${e.item}`; }, onmouseleave: () => { ui.hovered = null; },
         onclick: (ev: MouseEvent) => { if (ev.shiftKey) dropItem(e.item, e.count); else { p.use(e.item); render(); } },
         oncontextmenu: (ev: MouseEvent) => { ev.preventDefault(); dropItem(e.item, ev.shiftKey ? e.count : 1); },
       }, h('span', { class: 'icon' }, d!.icon), h('span', { class: 'name' }, d!.name, e.count > 1 ? h('small', null, ` ×${e.count}`) : null), h('span', { class: 'w' }, String(Math.round(d!.weight * e.count * 10) / 10)), h('span', { class: 'v' }, String(d!.value)));
@@ -211,7 +217,7 @@ export function inventoryScreen(ui: UI): Screen {
       bar(w > cap ? 'hp' : 'enc', w, cap, `Weight ${Math.round(w)}/${cap}`),
       h('div', { class: 'kv' }, h('span', null, 'Armour rating'), h('b', null, Math.round(p.armorRating()))),
       h('div', { class: 'kv' }, h('span', null, 'Tooth-coins'), h('b', null, ps.gold)),
-      h('div', { class: 'hint' }, 'Click: use / equip · Right-click: drop one · Shift+right-click: drop all'),
+      h('div', { class: 'hint' }, 'Click: use / equip / coat weapon · Point and press 1-6: quick key · Right-click: drop one · Shift+right-click: drop all'),
     );
     body.append(left, h('div', { class: 'inv-mid' }, tabs, h('div', { class: 'list-head' }, h('span', null, ''), h('span', null, 'Item'), h('span', null, 'Wt'), h('span', null, 'Val')), list), right);
   };
@@ -220,6 +226,39 @@ export function inventoryScreen(ui: UI): Screen {
 }
 
 // ───────────────────────── character sheet ─────────────────────────
+function fightRows(ui: UI) {
+  const p = ui.game.player;
+  const skill = (p.weaponDef()?.weapon?.class ?? 'blunt').replace('bow', 'marksman') as SkillId;
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const rows: [string, string | number, string][] = [
+    ['Attack', Math.round(p.attackRating(skill)), 'Weapon skill, Agility, Luck and stamina. Weighed against evasion: the better it is, the fewer blows glance.'],
+    ['Critical chance', `${Math.round(p.critChance(skill))}%`, 'Double damage.'],
+    ['Evasion', Math.round(p.evasion()), 'Agility, Luck, Speed and what you wear. Turns blows into glancing ones. A heavy pack lowers it.'],
+    ['Armour', Math.round(p.armorRating() + p.effectMag('shield')), 'Reduces physical damage.'],
+    ['Shield catch', `${Math.round(p.shieldChance())}%`, 'Chance to block without raising your shield.'],
+    ['Resist fire · frost', `${pct(p.resist('fire'))} · ${pct(p.resist('frost'))}`, 'Willpower and wards.'],
+    ['Resist shock · poison', `${pct(p.resist('shock'))} · ${pct(p.resist('poison'))}`, 'Willpower or Endurance, and wards.'],
+  ];
+  return rows.map(([k, v, why]) => h('div', { class: 'kv', title: why }, h('span', null, k), h('b', null, v)));
+}
+
+/** Every perk, by skill, with the ones that can be taken now as buttons. */
+function perkList(ui: UI) {
+  const el = h('div', { class: 'stats-col perks' });
+  const render = () => {
+    clear(el);
+    const ps = ui.game.state.player, n = perkPoints(ps);
+    const sorted = [...PERKS].sort((a, b) => Number(canTakePerk(ps, b)) - Number(canTakePerk(ps, a)));
+    el.append(h('h4', null, `Perks — ${n} to choose`), ...sorted.map((k) => {
+      const own = ps.perks.includes(k.id), can = canTakePerk(ps, k);
+      return h('div', { class: `perk ${own ? 'own' : can ? 'can' : 'dim'}` }, h('b', null, k.name), h('small', null, `${SKILL_BY_ID[k.skill].name} ${k.level}`), h('p', null, k.description),
+        can ? btn('Take', () => { ps.perks.push(k.id); ui.game.player.recalcMax(); audio.play('skillup'); render(); }, 'small') : null);
+    }));
+  };
+  render();
+  return el;
+}
+
 export function statsScreen(ui: UI): Screen {
   const g = ui.game, p = g.player, ps = g.state.player;
   const skillRow = (s: SkillId) => {
@@ -229,7 +268,7 @@ export function statsScreen(ui: UI): Screen {
   };
   const c = callingDef(ps.calling);
   const misc = SKILLS.map((s) => s.id).filter((s) => skillRank(ps, s) === 'misc');
-  const body = h('div', { class: 'stats' },
+  const body = h('div', { class: 'stats-grid' },
     h('div', { class: 'stats-col' },
       h('h3', null, ps.name),
       h('div', { class: 'kv' }, h('span', null, 'People'), h('b', null, ORIGINS.find((o) => o.id === ps.origin)!.name)),
@@ -238,13 +277,16 @@ export function statsScreen(ui: UI): Screen {
       h('div', { class: 'kv' }, h('span', null, 'Level'), h('b', null, ps.level)),
       bar('xp', ps.levelProgress, 10, `Level progress ${ps.levelProgress}/10`),
       h('h4', null, 'Attributes'),
-      ATTRIBUTES.map((a) => h('div', { class: 'kv', title: a.description }, h('span', null, a.name), h('b', null, Math.round(p.attr(a.id))), ps.attrUps[a.id] ? h('small', null, ` ×${attrMultiplier(ps.attrUps[a.id])}`) : null)),
+      ATTRIBUTES.map((a) => h('div', { class: 'kv', title: a.description }, h('span', null, a.name), h('b', null, Math.round(p.attr(a.id))), ps.attrUps[a.id] ? h('small', null, ` +${attrMultiplier(ps.attrUps[a.id])} next level`) : null)),
+      h('h4', null, 'In a fight'),
+      fightRows(ui),
       h('h4', null, 'Factions'),
       Object.keys(ps.factions).length ? Object.entries(ps.factions).map(([f, r]) => h('div', { class: 'kv' }, h('span', null, FACTION_BY_ID[f]?.name ?? f), h('b', null, FACTION_BY_ID[f]?.ranks[r] ?? r))) : h('div', { class: 'empty' }, 'None'),
       g.state.bounty ? h('div', { class: 'kv crime' }, h('span', null, 'Bounty'), h('b', null, g.state.bounty)) : null,
     ),
     h('div', { class: 'stats-col' }, h('h4', null, 'Major skills'), c.major.map(skillRow), h('h4', null, 'Minor skills'), c.minor.map(skillRow)),
     h('div', { class: 'stats-col' }, h('h4', null, 'Miscellaneous skills'), misc.map(skillRow)),
+    perkList(ui),
   );
   return win('stats', 'Character', body, ui);
 }
@@ -347,8 +389,8 @@ export function spellsScreen(ui: UI): Screen {
       if (!list.length) return null;
       return h('div', null, h('h4', null, title), list.map((s) => {
         const day = Math.floor(g.state.time / 24);
-        const info = kind === 'spell' ? `${spellCost(s)} mp · ${Math.round(g.magic.successChance(s))}%` : kind === 'power' ? (g.state.powersUsed[s.id] === day ? 'used today' : 'once a day') : 'always on';
-        return h('div', { class: `row ${ps.readied === s.id ? 'on' : ''}`, title: s.effects.map(effectText).join('\n'), onclick: () => { if (kind !== 'ability') { ps.readied = s.id; render(); } } },
+        const info = kind === 'spell' ? `${g.magic.costOf(s)} mp` : kind === 'power' ? (g.state.powersUsed[s.id] === day ? 'used today' : 'once a day') : 'always on';
+        return h('div', { class: `row ${ps.readied === s.id ? 'on' : ''}`, title: s.effects.map(effectText).join('\n'), onmouseenter: () => { ui.hovered = kind === 'ability' ? null : `spell:${s.id}`; }, onmouseleave: () => { ui.hovered = null; }, onclick: () => { if (kind !== 'ability') { ps.readied = s.id; render(); } } },
           h('span', { class: 'name' }, s.name), h('span', { class: 'school' }, kind === 'spell' ? SKILL_BY_ID[spellSchool(s)].name : ''), h('span', { class: 'v' }, info));
       }));
     };
@@ -356,7 +398,7 @@ export function spellsScreen(ui: UI): Screen {
       h('div', { class: 'spell-lists' }, group('Powers', 'power'), group('Spells', 'spell'), group('Abilities', 'ability')),
       h('div', { class: 'active-effects' }, h('h4', null, 'Active effects'),
         p.effects.length ? p.effects.map((e) => h('div', { class: 'kv' }, h('span', null, effectText({ effect: e.effect, magnitude: e.magnitude, duration: 0, range: 'self', attribute: e.attribute, skill: e.skill }).replace(/ on Self$/, '').replace(' (constant)', '')), h('b', null, e.remaining === Infinity ? '∞' : `${Math.ceil(e.remaining)}s`))) : h('div', { class: 'empty' }, 'None')),
-      h('div', { class: 'hint' }, 'Click a spell to ready it, then press R to cast.'),
+      h('div', { class: 'hint' }, 'Click a spell to ready it, then press R to cast. Point at one and press 1-6 to give it a quick key.'),
     );
   };
   render();
@@ -466,7 +508,7 @@ export function buySpellsScreen(ui: UI, a: Actor): Screen {
       return h('div', { class: `row ${ps.gold < price ? 'dim' : ''}`, title: s.effects.map(effectText).join('\n'), onclick: () => {
         if (ps.gold < price) { ui.message('You cannot afford that.'); return; }
         ps.gold -= price; ps.spells.push(s.id); audio.play('cast'); ui.message(`You have learned ${s.name}.`); render();
-      } }, h('span', { class: 'name' }, s.name), h('span', { class: 'school' }, `${SKILL_BY_ID[spellSchool(s)].name} · ${spellCost(s)} mp`), h('span', { class: 'v' }, `${price}`));
+      } }, h('span', { class: 'name' }, s.name), h('span', { class: 'school' }, `${SKILL_BY_ID[spellSchool(s)].name} · ${g.magic.costOf(s)} mp`), h('span', { class: 'v' }, `${price}`));
     })) : h('div', { class: 'empty' }, 'You know everything they can teach.'));
   };
   render();
@@ -503,7 +545,7 @@ export function spellmakerScreen(ui: UI, a: Actor): Screen {
       h('div', { class: 'sm-known' }, h('h4', null, 'Known effects'), known.length ? known.map((id) => btn(EFFECT_BY_ID[id].name, () => { if (effects.length >= 4) return; const d = EFFECT_BY_ID[id]; effects.push({ effect: id as EffectId, magnitude: d.hasMagnitude ? 10 : 1, duration: d.hasDuration ? 10 : 0, range: d.ranges[0], attribute: d.needsAttribute ? 'strength' : undefined }); render(); }, 'small')) : h('div', { class: 'empty' }, 'Learn some spells first — you can only weave effects you already know.')),
       h('div', { class: 'sm-build' }, h('h4', null, 'Your spell'), rows.length ? rows : h('div', { class: 'empty' }, 'Add up to four effects.'), nameInp,
         h('div', { class: 'kv' }, h('span', null, 'Magicka cost'), h('b', null, cost)),
-        h('div', { class: 'kv' }, h('span', null, 'Chance (now)'), h('b', null, effects.length ? `${Math.round(g.magic.successChance(spell))}%` : '—')),
+        h('div', { class: 'kv' }, h('span', null, 'Cost for you now'), h('b', null, effects.length ? g.magic.costOf(spell) : '—')),
         h('div', { class: 'kv' }, h('span', null, 'Price'), h('b', null, price)),
         btn('Create spell', () => {
           if (!effects.length) return;
@@ -604,9 +646,9 @@ export function levelUpScreen(ui: UI): Screen {
     const ps = g.state.player;
     body.append(
       h('p', { class: 'level-text' }, `You dream of what you have done, and wake as something more. Level ${ps.level + 1}.`),
-      h('p', { class: 'hint' }, 'Choose three attributes to raise. The multiplier reflects the skills you practised.'),
+      h('p', { class: 'hint' }, 'Choose three attributes to raise. Practising their skills raises them further. You also gain a perk to choose on the character sheet (K).'),
       h('div', { class: 'attr-pick' }, ATTRIBUTES.map((a) => {
-        const mult = a.id === 'luck' ? 1 : attrMultiplier(ps.attrUps[a.id] ?? 0);
+        const mult = a.id === 'luck' ? 2 : attrMultiplier(ps.attrUps[a.id] ?? 0);
         const on = chosen.includes(a.id);
         return h('div', { class: `row ${on ? 'on' : ''} ${ps.attributes[a.id] >= 100 ? 'dim' : ''}`, onclick: () => { if (on) chosen.splice(chosen.indexOf(a.id), 1); else if (chosen.length < 3 && ps.attributes[a.id] < 100) chosen.push(a.id); render(); } },
           h('span', { class: 'name' }, a.name), h('b', null, ps.attributes[a.id]), h('span', { class: 'v' }, `+${mult}`));
@@ -615,7 +657,7 @@ export function levelUpScreen(ui: UI): Screen {
         if (chosen.length < 3) return;
         applyLevelUp(ps, chosen);
         g.player.recalcMax();
-        g.player.health = Math.min(g.player.maxHealth, g.player.health + Math.round(ps.attributes.endurance / 10));
+        g.player.health = Math.min(g.player.maxHealth, g.player.health + healthPerLevel(ps));
         audio.play('levelup');
         ui.message(`You are now level ${ps.level}.`, 'level');
         ui.pop('levelup');
@@ -744,8 +786,8 @@ export function settingsScreen(ui: UI): Screen {
 
 export function controlsScreen(ui: UI): Screen {
   const rows: [string, string][] = [
-    ['W A S D', 'Move'], ['Mouse', 'Look'], ['Shift', 'Walk/run (toggle default with Caps Lock)'], ['Space', 'Jump · rise while levitating'], ['C', 'Sneak (toggle)'], ['Q', 'Autorun'],
-    ['Left mouse', 'Attack — hold to charge, release to swing / draw a bow'], ['Right mouse', 'Block'], ['F', 'Draw / sheathe weapon'], ['R', 'Cast readied spell'], ['E', 'Talk, open, take, harvest'],
+    ['W A S D', 'Move'], ['Mouse', 'Look'], ['Shift', 'Sprint'], ['Caps Lock', 'Switch between walking and running'], ['Space', 'Jump · rise while levitating'], ['C', 'Sneak (toggle)'], ['Q', 'Autorun'],
+    ['Left mouse', 'Attack — hold to charge, release to swing / draw a bow'], ['Right mouse', 'Raise your guard'], ['1-6', 'Quick keys (set them in your pack or spellbook)'], ['F', 'Draw / sheathe weapon'], ['R', 'Cast readied spell'], ['E', 'Talk, open, take, harvest'],
     ['Tab / I', 'Pack'], ['J', 'Journal'], ['M', 'Map'], ['K', 'Character'], ['P', 'Spellbook'], ['T', 'Rest'], ['F5 / F9', 'Quicksave / Quickload'], ['Esc', 'Menu'],
   ];
   return win('controls', 'Controls', h('div', { class: 'controls' }, rows.map(([k, v]) => h('div', { class: 'kv' }, h('span', { class: 'key' }, k), h('span', null, v)))), ui);

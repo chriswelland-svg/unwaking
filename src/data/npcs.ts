@@ -2,8 +2,7 @@ import { NPCS3 } from './act3/content';
 import { NPCS2 } from './act2/content';
 import type { NpcDef } from './types';
 
-const SPELLS_VESNA = [
-  'spell_ember_dart', 'spell_fire_bite', 'spell_frostbloom', 'spell_spark_lash', 'spell_weald_sting', 'spell_saltfire', 'spell_wearying_touch',
+const SPELLS_VESNA = ['spell_emberskin', 'spell_rimeskin', 'spell_stillskin', 'spell_ember_dart', 'spell_fire_bite', 'spell_frostbloom', 'spell_spark_lash', 'spell_weald_sting', 'spell_saltfire', 'spell_wearying_touch',
   'spell_feather', 'spell_bound_leap', 'spell_wavewalk', 'spell_moth_ascent', 'spell_hasten', 'spell_bonecoat', 'spell_tidesong',
   'spell_owl_sight', 'spell_sense_living', 'spell_lull', 'spell_fade', 'spell_mark', 'spell_recall', 'spell_ox_strength',
 ];
@@ -43,7 +42,7 @@ export const NPCS: NpcDef[] = [
     inventory: [{ item: 'key_pell_cellar', count: 1 }],
     location: { cell: 'int_pell_shack', pos: [1.0, -0.6], yaw: Math.PI * 1.1 },
     services: ['barter', 'training'],
-    barter: { gold: 500, sells: ['iron_dagger', 'hide_gloves', 'hide_boots', 'potion_feather', 'misc_lamp_oil', 'arrow_iron'], buys: ['weapon', 'armor', 'clothing', 'misc', 'ingredient', 'book', 'potion', 'food'] },
+    barter: { gold: 500, sells: ['iron_dagger', 'hide_gloves', 'hide_boots', 'potion_feather', 'coat_saltfire', 'misc_lamp_oil', 'arrow_iron'], buys: ['weapon', 'armor', 'clothing', 'misc', 'ingredient', 'book', 'potion', 'food'] },
     training: ['sneak', 'acrobatics', 'mercantile'],
   },
   {
@@ -87,7 +86,7 @@ export const NPCS: NpcDef[] = [
     equipment: ['choir_robe', 'choir_staff'],
     location: { cell: 'int_choir_chapel', pos: [0, -6.0], yaw: 0 },
     services: ['spells', 'healing'],
-    spellsForSale: ['spell_choir_blessing', 'spell_clear_mind', 'spell_mend', 'spell_hearthbalm', 'spell_second_wind'],
+    spellsForSale: ['spell_choir_blessing', 'spell_cleanblood', 'spell_clear_mind', 'spell_mend', 'spell_hearthbalm', 'spell_second_wind'],
   },
   {
     id: 'merrick', name: 'Merrick Tallow', origin: 'saltborn', calling: 'Smith', level: 7, disposition: 50,
@@ -107,7 +106,7 @@ export const NPCS: NpcDef[] = [
     location: { cell: 'int_quill_spells', pos: [0, -1.8], yaw: 0 },
     services: ['spells', 'spellmaking', 'barter', 'training'],
     spellsForSale: SPELLS_VESNA,
-    barter: { gold: 600, sells: ['potion_magicka_minor', 'potion_heal_minor', 'potion_feather', 'potion_waterwalk', 'potion_levitate', 'mortar_pestle', 'book_notes_dreamrot'], buys: ['potion', 'ingredient', 'book'] },
+    barter: { gold: 600, sells: ['potion_magicka_minor', 'potion_heal_minor', 'potion_feather', 'potion_waterwalk', 'potion_levitate', 'potion_ward_fire', 'potion_ward_frost', 'potion_ward_shock', 'mortar_pestle', 'book_notes_dreamrot'], buys: ['potion', 'ingredient', 'book'] },
     training: ['destruction', 'alteration', 'dreamweaving'],
   },
   {
@@ -163,7 +162,7 @@ export const NPCS: NpcDef[] = [
     services: ['barter', 'training'],
     barter: {
       gold: 400,
-      sells: ['mortar_pestle', 'ing_glowcap', 'ing_bloodmoss', 'ing_pale_reed', 'ing_saltbloom', 'ing_kite_feather', 'ing_shambler_spore', 'ing_moth_dust', 'ing_kelp', 'ing_gull_egg', 'potion_heal_minor', 'potion_waking', 'potion_feather'],
+      sells: ['mortar_pestle', 'ing_glowcap', 'ing_bloodmoss', 'ing_pale_reed', 'ing_saltbloom', 'ing_kite_feather', 'ing_shambler_spore', 'ing_moth_dust', 'ing_kelp', 'ing_gull_egg', 'potion_heal_minor', 'potion_waking', 'potion_feather', 'potion_ward_poison', 'coat_leech', 'coat_rime'],
       buys: ['ingredient', 'potion'],
     },
     training: ['alchemy', 'restoration'],
@@ -175,7 +174,7 @@ export const NPCS: NpcDef[] = [
     location: { cell: 'exterior', pos: [-298, 40], yaw: Math.PI },
     wander: 5,
     services: ['barter', 'training'],
-    barter: { gold: 450, sells: ['hunting_bow', 'crawler_bow', 'arrow_iron', 'arrow_bone', 'crawler_helm', 'crawler_cuirass', 'crawler_greaves', 'crawler_shield', 'hollowkin_glaive', 'hide_leggings', 'hide_gloves'], buys: ['weapon', 'armor', 'ammo', 'ingredient'] },
+    barter: { gold: 450, sells: ['hunting_bow', 'crawler_bow', 'arrow_iron', 'arrow_bone', 'coat_leech', 'crawler_helm', 'crawler_cuirass', 'crawler_greaves', 'crawler_shield', 'hollowkin_glaive', 'hide_leggings', 'hide_gloves'], buys: ['weapon', 'armor', 'ammo', 'ingredient'] },
     training: ['marksman', 'spear', 'athletics'],
   },
   {
