@@ -8,7 +8,6 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import type { Game } from './Game';
 import type { Actor } from './Actor';
 import { SPELL_BY_ID } from '../data/magic';
-import { run } from './Script';
 import { audio } from '../engine/Audio';
 
 type V3 = [number, number, number];
@@ -22,10 +21,13 @@ interface Shot {
   firstPerson?: boolean;
   tick?: (lt: number, dt: number) => void; // lt: seconds into the shot
   shakeAt?: number;             // seconds into the shot: the Pulse
+  drums?: boolean;              // the score drives harder through this shot
   light?: number;               // intensity of a soft key light on the camera (interiors)
+  fov?: number;                 // lens, when not the player's own
 }
 
-const W = 1280, H = 720, FPS = 30;
+const W = 1920, H = 1080, FPS = 30;
+const U = H / 720; // titles are laid out for 720 lines and scaled up
 const ease = (t: number) => t * t * (3 - 2 * t);
 const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
@@ -59,137 +61,208 @@ export class Trailer {
       const a = a0 + (a1 - a0) * ease(t);
       return { pos: [c[0] + Math.cos(a) * r, c[1] + h, c[2] + Math.sin(a) * r], look: [c[0], c[1] + lookY, c[2]] };
     };
+    /** Aim a shot at the ground: x, height above it, z. */
+    const dolly = (a: V3, b: V3, la: V3, lb: V3) => path(rel(...a), rel(...b), rel(...la), rel(...lb));
     const calm = () => { for (const a of g.actors.active) { a.hostile = false; a.target = null; a.setState('idle'); } };
-    const inCell = (cell: string, find: (c: ReturnType<typeof g.world.getCell>) => THREE.Vector3) => { const c = g.world.getCell(cell); return find(c); };
-    const swingAt = new Set<number>();
+    /** Stand an actor on its mark. yaw 0 faces north (−z), so π faces a camera to the south. */
+    const pose = (a: Actor | null | undefined, x: number, z: number, yaw = Math.PI) => {
+      if (!a) return;
+      a.place(x, z, yaw);
+      a.hostile = false; a.target = null; a.wanderRadius = 0; a.homeYaw = yaw; a.setState('idle');
+    };
+    /** Send everyone within `range` of the player off stage, except the tags in `keep`. */
+    const clearStage = (range: number, ...keep: string[]) => {
+      for (const a of g.actors.active) if (a.pos.distanceTo(p.pos) < range && !keep.includes(a.tag ?? '')) a.place(a.pos.x + 400, a.pos.z);
+    };
+    const tagged = (tag: string) => g.actors.active.find((a) => a.tag === tag);
+    const unkillable = () => { p.maxHealthBase = 9999; p.health = 9999; };
+    const spot = (cell: string, id: string) => g.world.getCell(cell).interactables.find((i) => i.id === id)!.pos;
+    const rouse = (a: Actor | null | undefined) => { if (a && !a.target) { a.hostile = true; a.target = p; a.setState('chase'); } };
+
+    /** A dungeon's guardian waits for the camera, then comes for it. */
+    const guardian = (caption: string, cell: string, tag: string, stand: [number, number], from: V3, to: V3, lookY: [number, number], light: number): Shot => {
+      let woken = false;
+      return {
+        dur: 4.6, caption, light, fov: 68,
+        setup: () => { woken = false; g.enterCell(cell, [to[0], to[2]], 0); unkillable(); clearStage(1e9, tag); pose(tagged(tag), stand[0], stand[1]); },
+        cam: path(from, to, [stand[0], lookY[0], stand[1]], [stand[0], lookY[1], stand[1]]),
+        tick: (lt) => { p.health = 9999; if (lt > 3.1 && !woken) { woken = true; rouse(tagged(tag)); } },
+      };
+    };
+
+    /** First-person fighting: turn to the nearest foe and swing on the given beats. */
+    const melee = (beats: number[]) => {
+      const done = new Set<number>();
+      let last = -1;
+      return (lt: number, dt: number) => {
+        if (lt < last) done.clear();
+        last = lt;
+        p.health = 9999;
+        const foe = g.actors.active.filter((a) => !a.dead && a.target === p).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+        if (foe) {
+          const dx = foe.pos.x - p.pos.x, dz = foe.pos.z - p.pos.z, d = Math.max(1.2, Math.hypot(dx, dz));
+          const want = Math.atan2(-dx, -dz);
+          p.yaw += Math.atan2(Math.sin(want - p.yaw), Math.cos(want - p.yaw)) * 0.12;
+          const pitch = Math.max(-0.36, Math.min(0.4, Math.atan2(foe.pos.y + foe.height * 0.75 - (p.pos.y + p.eyeHeight), d)));
+          st.player.pitch += (pitch - st.player.pitch) * 0.08;
+          if (d < foe.radius + 1.5) { // give ground, so the foe stays in frame
+            const [x, z] = g.currentCell.collision.resolve(p.pos.x - (dx / d) * 1.6 * dt, p.pos.z - (dz / d) * 1.6 * dt, p.radius, p.pos.y, p.height);
+            p.pos.set(x, g.currentCell.groundHeight(x, z), z);
+          }
+        }
+        const next = beats.find((b) => !done.has(b));
+        p.charging = next !== undefined && lt > next - 0.35 && p.swing < 0;
+        p.charge = p.charging ? Math.min(1, (lt - next! + 0.35) / 0.35) : 0;
+        if (next !== undefined && lt >= next) { done.add(next); p.charging = false; (p as unknown as { startSwing(c: number): void }).startSwing(0.9); }
+        if (p.swing >= 0) {
+          const before = p.swing; p.swing += dt;
+          if (before < 0.12 && p.swing >= 0.12) g.combat.playerMeleeHit(0.9);
+          if (p.swing > 0.42 / (p.weaponDef()?.weapon?.speed ?? 1.4)) p.swing = -1;
+        }
+      };
+    };
+    const arm = (weapon: string, shield?: string) => {
+      p.addItem(weapon, 1, true); p.equip(weapon);
+      if (shield) { p.addItem(shield, 1, true); p.equip(shield); }
+      p.weaponDrawn = true; p.swing = -1; p.castAnim = -1; st.player.readied = null; g.viewModel.rebuild(); unkillable();
+    };
+    const foes = (creature: string, at: [number, number][], hp?: number) => {
+      for (const [dx, dz] of at) { const c = g.actors.spawnAt(creature, p.cellId, p.pos.x + dx, p.pos.z + dz); if (!c) continue; if (hp) { c.maxHealthBase = hp; c.health = hp; } rouse(c); }
+    };
+    const cast = new Set<number>();
+    const deep = 'dng_heart', core = 'dng_heart_core';
 
     this.shots = [
       { dur: 4, card: ['An island is only a god', 'that has not finished dying.'] },
       {
-        dur: 6.5, setup: () => ext(17.4, 120, 160),
-        cam: path(rel(170, 42, 230), rel(95, 36, 150), [0, 8, 0], [0, 6, -10]),
+        dur: 6.5, setup: () => ext(16.6, 120, 160),
+        cam: path(rel(175, 50, 245), rel(98, 40, 158), [0, 16, 0], [0, 20, -40]),
       },
       { dur: 2.6, card: ['You washed ashore.'] },
       {
-        dur: 5.5, setup: () => ext(6.9, 140, 419, 0), shakeAt: 2.2,
-        cam: path(rel(152, 1.6, 424), rel(141, 1.9, 420), rel(128, 2.4, 414), rel(126, 2.8, 413)),
+        dur: 5.5, setup: () => ext(7.2, 118, 440, 0), shakeAt: 2.4,
+        cam: path([112, 2.4, 446], [121, 1.8, 428], [128, 3.6, 412], [129, 4, 412]),
       },
       {
-        dur: 5.5, caption: 'Brinewick', setup: () => { ext(8.6, 4, 356); calm(); },
-        cam: path(rel(-2, 3.2, 374), rel(9, 2.8, 361), rel(22, 1.8, 341), rel(32, 2.2, 335)),
+        dur: 5.5, caption: 'Brinewick', setup: () => { ext(9, 20, 364); calm(); },
+        cam: dolly([32, 12, 400], [21, 3.4, 362], [20, 4, 335], [20, 3.4, 325]),
       },
       {
-        dur: 5, caption: 'The Fang Light', setup: () => ext(22.3, -110, 410),
-        cam: orbit(rel(-110, 0, 392), 34, 9, Math.PI * 0.35, Math.PI * 0.75, 16),
+        dur: 4.6, caption: 'The Fang Light', setup: () => ext(22.3, -110, 410),
+        cam: orbit(rel(-110, 0, 392), 34, 9, Math.PI * 0.35, Math.PI * 0.7, 14),
       },
       { dur: 2.6, card: ['The only one on Vhal', 'who does not dream.'] },
       {
-        dur: 7, caption: 'Ribhold, in the ribs of a fallen god', setup: () => { ext(15.5, 6, -255); calm(); },
-        cam: path(rel(10, 4, -250), rel(2, 7, -322), rel(0, 26, -320), rel(0, 34, -400)),
+        dur: 6.5, caption: 'Ribhold, in the ribs of a fallen god', setup: () => { ext(15.5, 0, -300); calm(); },
+        cam: dolly([0, 16, -226], [0, 5, -304], [0, 16, -330], [0, 11, -376]),
       },
       {
-        dur: 6, caption: 'The Mycelweald', setup: () => ext(13.5, -350, -10),
-        cam: path(rel(-356, 2.4, -22), rel(-340, 3, 6), rel(-322, 6, 28), rel(-316, 7, 40)),
+        dur: 5.5, caption: 'The Mycelweald', setup: () => { ext(13.5, -350, -10); calm(); },
+        cam: dolly([-360, 2.2, -27], [-347, 3, -11], [-325, 6, 24], [-312, 6, 24]),
       },
       {
         dur: 5, caption: 'The Redsalt Pans', setup: () => ext(18.0, 346, 190),
-        cam: path(rel(348, 2.2, 194), rel(343, 1.8, 179), rel(340, 7, 160), rel(340, 9.5, 160)),
+        cam: dolly([349, 2.2, 197], [343, 1.8, 180], [340, 7, 160], [340, 8.5, 160]),
+      },
+      {
+        dur: 4.6, caption: 'Gullrock, and what the sea kept',
+        setup: () => {
+          ext(12.5, -226, 352); clearStage(40);
+          const crew: [number, number, number][] = [[-231, 343, 3.0], [-228.6, 341.4, 3.2], [-226, 343.4, 3.5]];
+          for (const [x, z, yaw] of crew) pose(g.actors.spawnAt('drowned_sailor', 'exterior', x, z), x, z, yaw);
+        },
+        fov: 60, cam: dolly([-223.5, 2.6, 353], [-226.8, 1.7, 348.4], [-229.5, 1.6, 339], [-229, 1.4, 341]),
+      },
+      { dur: 2.6, card: ['Behind every door,', 'someone is dreaming.'] },
+      {
+        dur: 3.8, caption: 'The Gutted Gull', setup: () => { st.time = 24 + 19; g.enterCell('int_gutted_gull', [1, -1.2], 0); },
+        cam: path([-5, 1.9, 3.6], [-1.2, 1.6, 1.0], [2, 1.2, -3], [2.8, 1.35, -3.6]),
+      },
+      {
+        dur: 3.8, caption: 'Quill\'s Spell-Room', setup: () => { st.time = 24 + 12; g.enterCell('int_quill_spells', [2, 1.6], 0); },
+        cam: path([2.9, 1.9, 3], [1.4, 1.7, 1.7], [-0.6, 1.2, -3], [0.2, 1.3, -3]),
+      },
+      {
+        dur: 3.8, caption: 'The tent of Ashka Nul', setup: () => { st.time = 24 + 20; g.enterCell('int_seer_tent', [1, 1.4], 0); },
+        cam: path([2.6, 1.8, 3.2], [2.5, 1.5, 0.7], [-0.5, 1.2, -2], [0, 1.35, -2.2]),
+      },
+      {
+        dur: 5, caption: 'The Chapel of the Long Breath',
+        setup: () => {
+          st.time = 24 + 12; g.enterCell('int_choir_chapel', [0, 1], 0);
+          for (const x of [-3, -1.6, 1.6, 3]) pose(g.actors.spawnAt('choir_singer', 'int_choir_chapel', x, -5.6), x, -5.6);
+        },
+        cam: path([0, 4.6, 7.8], [0, 1.9, -0.8], [0, 3.4, -7], [0, 2.0, -7]),
       },
       { dur: 2.6, card: ['Fight with steel,', 'with spells,', 'with what you know.'] },
       {
-        dur: 6.5, firstPerson: true,
-        setup: () => {
-          ext(12.5, -40, 396, 0);
-          for (const a of g.actors.active) if (a.pos.distanceTo(p.pos) < 40) a.place(a.pos.x + 200, a.pos.z);
-          p.addItem('warden_blade', 1, true); p.equip('warden_blade'); p.weaponDrawn = true; g.viewModel.rebuild();
-          p.maxHealthBase = 9999; p.health = 9999; st.player.pitch = -0.12;
-          for (const [dx, dz] of [[-2.5, -5], [2.2, -6.5], [0, -9]]) { const c = g.actors.spawnAt('salt_crawler', 'exterior', p.pos.x + dx, p.pos.z + dz); if (c) { c.hostile = true; c.target = p; c.setState('chase'); } }
-          swingAt.clear();
-        },
-        tick: (lt) => {
-          const near = g.actors.active.filter((a) => !a.dead && a.creature?.id === 'salt_crawler').sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
-          if (near) { const want = Math.atan2(-(near.pos.x - p.pos.x), -(near.pos.z - p.pos.z)); p.yaw += Math.atan2(Math.sin(want - p.yaw), Math.cos(want - p.yaw)) * 0.12; }
-          for (const at of [0.9, 1.7, 2.6, 3.4, 4.3, 5.1, 5.9]) if (lt >= at && !swingAt.has(at)) { swingAt.add(at); (p as unknown as { startSwing(c: number): void }).startSwing(0.8); }
-          const swingT = p.swing; if (swingT >= 0) { p.swing += 1 / FPS; if (p.swing > 0.12 && p.swing - 1 / FPS <= 0.12) g.combat.playerMeleeHit(0.9); if (p.swing > 0.4) p.swing = -1; }
-          p.health = 9999;
-        },
+        dur: 5.5, firstPerson: true, drums: true,
+        setup: () => { ext(12.5, -40, 396, 0); clearStage(40); arm('warden_blade'); st.player.pitch = -0.12; foes('salt_crawler', [[-2.5, -6], [2.6, -8.5], [0, -13]], 7); },
+        tick: melee([1.1, 1.9, 2.7, 3.5, 4.3, 5.0]),
       },
       {
-        dur: 4.2, firstPerson: true,
+        dur: 4.4, firstPerson: true, drums: true,
         setup: () => {
           ext(16.5, 350, -80, -0.69);
-          st.player.pitch = -0.04; p.weaponDrawn = false; p.magicka = 999;
-          for (const a of g.actors.active) if (a.pos.distanceTo(p.pos) < 60 && !a.tag) a.place(a.pos.x + 300, a.pos.z);
-          const t = g.actors.active.find((a) => a.tag === 'bandit_leader'); if (t) { t.place(p.pos.x + 9, p.pos.z - 11); t.hostile = true; t.target = p; t.setState('chase'); }
-          st.player.readied = 'spell_saltfire'; swingAt.clear();
+          st.player.pitch = -0.04; p.weaponDrawn = false; p.charging = false; p.swing = -1; p.castAnim = -1; p.magicka = 999; unkillable();
+          clearStage(60, 'bandit_leader');
+          const t = tagged('bandit_leader'); if (t) { t.place(p.pos.x + 7.5, p.pos.z - 9.2); t.maxHealthBase = 70; t.health = 70; rouse(t); }
+          foes('salt_bandit', [[5, -11], [10.5, -8]], 45);
+          st.player.readied = 'spell_saltfire'; cast.clear();
         },
-        tick: (lt) => {
-          const castNow = (lt >= 0.8 && !swingAt.has(1)) ? 1 : (lt >= 2.5 && !swingAt.has(2)) ? 2 : 0;
-          if (castNow) {
-            swingAt.add(castNow); p.castAnim = 0;
-            const tgt = g.actors.active.find((a) => a.tag === 'bandit_leader');
+        tick: (lt, dt) => {
+          for (const at of [0.7, 1.9, 3.1]) {
+            if (lt < at || cast.has(at)) continue;
+            cast.add(at); p.castAnim = 0;
+            const tgt = g.actors.active.filter((a) => !a.dead && a.target === p).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
             const dir = tgt ? tgt.pos.clone().setY(tgt.pos.y + 1.1).sub(g.camera.position).normalize() : new THREE.Vector3(0, -0.02, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw).normalize();
             g.combat.castProjectile(p, SPELL_BY_ID.spell_saltfire, g.camera.position.clone().addScaledVector(dir, 0.6), dir);
           }
-          if (p.castAnim >= 0) { p.castAnim += 1 / FPS; if (p.castAnim > 0.5) p.castAnim = -1; }
+          if (p.castAnim >= 0) { p.castAnim += dt; if (p.castAnim > 0.5) p.castAnim = -1; }
           p.health = 9999;
         },
       },
-      { dur: 2.6, card: ['Three valves', 'hold back the dream.'] },
       {
-        dur: 5.5, caption: 'The Saltvein',
+        dur: 5.5, caption: 'The Ossuary of the First Rib', firstPerson: true, drums: true, light: 6,
         setup: () => {
-          const v = inCell('dng_saltvein', (c) => c.interactables.find((i) => i.id === 'dng_saltvein_valve')!.pos);
-          g.enterCell('dng_saltvein', [v.x, v.z + 6], 0);
-          for (const a of g.actors.active) a.place(a.pos.x + 400, a.pos.z);
+          g.enterCell('dng_ossuary', [43, -46.5], 0); arm('warden_blade', 'rootbark_shield'); st.player.pitch = 0.05;
+          clearStage(1e9, 'ossuary_warden');
+          const w = tagged('ossuary_warden'); if (w) { w.place(43, -53, Math.PI); w.maxHealthBase = 900; w.health = 900; rouse(w); }
         },
-        cam: (t) => { const v = g.world.getCell('dng_saltvein').interactables.find((i) => i.id === 'dng_saltvein_valve')!.pos; return path([v.x + 3.5, 1.2, v.z + 7.5], [v.x + 1.2, 2.2, v.z + 4.2], [v.x, 1.8, v.z], [v.x, 2.2, v.z])(t); },
+        tick: melee([1.5, 2.4, 3.3, 4.2, 5.0]),
       },
-      {
-        dur: 4.5, caption: 'The Rootdeep', setup: () => ext(18.7, -360, -40),
-        cam: orbit(rel(-380, 0, -60), 22, 4, Math.PI * 0.15, Math.PI * 0.45, 10),
-      },
+      { dur: 2.6, card: ['Three valves', 'hold back the dream.'] },
+      guardian('The Saltvein', 'dng_saltvein', 'valve_keeper_salt', [-21, -79.5], [-20.2, 1.0, -73.2], [-20.6, 1.1, -74.2], [2.2, 2.4], 10),
+      guardian('The Rootdeep', 'dng_rootdeep', 'spore_mother', [-34, -105], [-33.4, 1.0, -98], [-33.7, 1.3, -99], [2.0, 2.5], 12),
+      guardian('The Marrow Vault', 'dng_marrowvault', 'hollow_cantor', [-20, -83], [-19.6, 0.9, -77], [-19.8, 1.0, -77.8], [2.0, 2.2], 10),
       { dur: 2.6, card: ['Every deed', 'is remembered.'] },
       {
-        dur: 7.5, caption: 'The Dream Ledger stands up beside you', light: 26,
+        dur: 6.5, caption: 'The Dream Ledger stands up beside you', light: 16, fov: 60,
         setup: () => {
-          const c = g.world.getCell('dng_heart');
-          g.enterCell('dng_heart', c.entry.pos, 0);
-          for (const a of g.actors.active) if (a.tag !== 'sleepers_dream') a.place(a.pos.x + 400, a.pos.z); else a.place(a.pos.x + 400, a.pos.z);
-          p.maxHealthBase = 9999; p.health = 9999;
-          st.ledger = [
-            { text: 'You pulled a stranger\'s nets from the teeth of the shore.', weight: 1, time: 1 },
-            { text: 'You let a guilty man row away into the dark.', weight: 1, time: 2 },
-            { text: 'You burned a drowned man\'s arithmetic for a purse of silver.', weight: -2, time: 3 },
-            { text: 'You laid the drowned crew down on the sand.', weight: 1, time: 4 },
-            { text: 'You lied to a smuggler and kept his salt.', weight: -2, time: 5 },
-          ];
-          run([{ type: 'ledgerEchoes', ally: 'echo_mercy', horror: 'echo_cruelty', max: 5 }, { type: 'spawn', creature: 'warden_pikeman', count: 2, ally: true }, { type: 'spawn', creature: 'choir_singer', count: 1, ally: true }]);
+          g.enterCell(deep, [0, 4], 0); unkillable(); clearStage(1e9);
+          const line: [string, number, number][] = [['echo_mercy', -2.6, -1.4], ['warden_pikeman', -1.5, -0.4], ['echo_mercy', -0.3, -1.6], ['choir_singer', 0.9, -0.5], ['echo_mercy', 2.0, -1.5], ['warden_pikeman', 3.0, -0.5]];
+          for (const [c, x, z] of line) pose(g.actors.spawnAt(c, deep, x, z), x, z);
         },
-        cam: (t) => { const c = g.player.pos; return orbit([c.x, c.y, c.z - 1.5], 3.6, 2.3, Math.PI * 0.15, Math.PI * 0.9, 1.0)(t); },
-        tick: () => { p.health = 9999; },
+        cam: path([-2.6, 1.3, 3.2], [2.0, 1.7, 3.6], [-1.6, 1.3, -1], [0.4, 1.4, -1]),
+        tick: unkillable,
       },
       {
-        dur: 5, caption: 'The Sleeper\'s Dream', light: 14,
+        dur: 5, caption: 'The Sleeper\'s Dream', light: 14, fov: 80,
         setup: () => {
-          const hpos = g.world.getCell('dng_heart').interactables.find((i) => i.id === 'dng_heart_core')!.pos;
-          g.enterCell('dng_heart', [hpos.x, hpos.z + 11], 0);
-          const boss = g.actors.active.find((a) => a.tag === 'sleepers_dream');
-          for (const a of g.actors.active) if (a !== boss) a.place(a.pos.x + 400, a.pos.z);
-          if (boss) { boss.place(hpos.x + 0.5, hpos.z + 5.2); boss.hostile = false; boss.target = null; boss.setState('idle'); boss.homeYaw = 0; boss.yaw = 0; }
-          p.maxHealthBase = 9999; p.health = 9999;
+          const h = spot(deep, core);
+          g.enterCell(deep, [h.x, h.z + 9], 0); unkillable(); clearStage(1e9, 'sleepers_dream');
+          pose(tagged('sleepers_dream'), h.x, h.z + 1.5);
         },
-        cam: (t) => { const h = g.world.getCell('dng_heart').interactables.find((i) => i.id === 'dng_heart_core')!.pos; const back = Math.min(13, this.roomReach('dng_heart', h.x - 2.2, h.z + 3.8) + 3.8); return path([h.x - 2.0, 0.7, h.z + back], [h.x - 1.0, 1.0, h.z + back - 1.8], [h.x + 0.5, 5.2, h.z + 5.2], [h.x + 0.5, 6.4, h.z + 5])(t); },
-        tick: () => { p.health = 9999; },
+        cam: (t) => { const h = spot(deep, core); const back = this.heartRoom(); return path([h.x - 0.5, 0.6, h.z + back - 0.4], [h.x, 1.0, h.z + back - 1.6], [h.x, 2.7, h.z + 1.5], [h.x, 3.7, h.z + 1.5])(t); },
+        tick: unkillable,
       },
       { dur: 3.2, card: ['Wake it. Preserve it. Harvest it.', 'Or take its place.'] },
       {
-        dur: 6, light: 10, setup: () => {
-          const hpos = g.world.getCell('dng_heart').interactables.find((i) => i.id === 'dng_heart_core')!.pos;
-          g.enterCell('dng_heart', [hpos.x, hpos.z + 9], 0);
-          for (const a of g.actors.active) a.place(a.pos.x + 400, a.pos.z);
+        dur: 7.5, light: 10, setup: () => {
+          const h = spot(deep, core);
+          g.enterCell(deep, [h.x, h.z + 9], 0); clearStage(1e9);
         },
-        cam: (t) => { const h = g.world.getCell('dng_heart').interactables.find((i) => i.id === 'dng_heart_core')!.pos; const back = Math.min(12, this.roomReach('dng_heart', h.x - 1.5, h.z + 3.8), this.roomReach('dng_heart', h.x + 1.5, h.z + 3.8)) + 3.8; return path([h.x, 2.2, h.z + back], [h.x, 3.0, h.z + back - 2.5], [h.x, 3.4, h.z], [h.x, 3.8, h.z])(t); },
+        cam: (t) => { const h = spot(deep, core); const back = this.heartRoom(); return path([h.x, 2.2, h.z + back], [h.x, 3.0, h.z + back - 2.5], [h.x, 3.4, h.z], [h.x, 3.8, h.z])(t); },
       },
     ];
   }
@@ -199,6 +272,12 @@ export class Trailer {
     const c = this.g.world.getCell(cellId);
     for (let d = 0.5; d < 30; d += 0.5) if (c.collision.resolve(x, z + d, 0.4, 1, 1)[2]) return d - 0.8;
     return 30;
+  }
+
+  /** How far south of the heart the camera can stand inside its chamber. */
+  private heartRoom() {
+    const h = this.g.world.getCell('dng_heart').interactables.find((i) => i.id === 'dng_heart_core')!.pos;
+    return Math.min(12, this.roomReach('dng_heart', h.x - 1.5, h.z + 3.8), this.roomReach('dng_heart', h.x + 1.5, h.z + 3.8)) + 3.8;
   }
 
   // ───────────────────────── frame rendering ─────────────────────────
@@ -219,7 +298,10 @@ export class Trailer {
       if (!shot.card) { shot.setup?.(); if (shot.shakeAt === undefined) this.shake = 0; }
       this.key.intensity = shot.light ?? 0;
     }
-    const fade = Math.min(1, lt / 0.45, (shot.dur - lt) / 0.45);
+    // fade fully around title cards, dip quickly between neighbouring shots
+    const fadeIn = !shot.card && i > 0 && !this.shots[i - 1].card ? 0.25 : 0.45;
+    const fadeOut = !shot.card && this.shots[i + 1] && !this.shots[i + 1].card ? 0.25 : 0.45;
+    const fade = Math.min(1, lt / fadeIn, (shot.dur - lt) / fadeOut);
     const ctx = this.ctx;
     if (shot.card) {
       ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
@@ -250,21 +332,22 @@ export class Trailer {
     }
     if (sh > 0) cam.position.add(new THREE.Vector3((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh));
     (g as unknown as { updateEnvironment(dt: number): void }).updateEnvironment(dt);
+    cam.fov = shot.fov ?? g.settings.fov;
     cam.aspect = W / H; cam.updateProjectionMatrix();
     const r = g.renderer;
     if (shot.firstPerson) { g.viewModel.camera.aspect = W / H; g.viewModel.camera.updateProjectionMatrix(); }
-    g.draw(!!shot.firstPerson);
+    g.draw(!!shot.firstPerson, time);
     // composite: footage, letterbox, fades, caption
     ctx.drawImage(r.domElement, 0, 0, W, H);
     const bar = Math.round(H * 0.11);
     ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, bar); ctx.fillRect(0, H - bar, W, bar);
-    ctx.fillStyle = INK; ctx.fillRect(0, bar, W, 2); ctx.fillRect(0, H - bar - 2, W, 2);
+    ctx.fillStyle = INK; ctx.fillRect(0, bar, W, 2 * U); ctx.fillRect(0, H - bar - 2 * U, W, 2 * U);
     if (shot.caption) {
       const ca = Math.min(1, Math.max(0, (lt - 0.6) / 0.6), (shot.dur - lt - 0.3) / 0.6);
       if (ca > 0) {
         ctx.save(); ctx.globalAlpha = ca; ctx.fillStyle = INK;
-        ctx.font = 'italic 26px "Palatino Linotype", "Book Antiqua", Georgia, serif'; ctx.textAlign = 'left';
-        ctx.fillText(shot.caption, 70, H - bar / 2 + 9);
+        ctx.font = `italic ${26 * U}px "Palatino Linotype", "Book Antiqua", Georgia, serif`; ctx.textAlign = 'left';
+        ctx.fillText(shot.caption, 70 * U, H - bar / 2 + 9 * U);
         ctx.restore();
       }
     }
@@ -277,8 +360,8 @@ export class Trailer {
     ctx.globalAlpha = Math.max(0, alpha);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = INK;
-    const lh = 50, y0 = H / 2 - ((lines.length - 1) * lh) / 2;
-    ctx.font = '36px "Palatino Linotype", "Book Antiqua", Georgia, serif';
+    const lh = 50 * U, y0 = H / 2 - ((lines.length - 1) * lh) / 2;
+    ctx.font = `${36 * U}px "Palatino Linotype", "Book Antiqua", Georgia, serif`;
     lines.forEach((l, i) => ctx.fillText(l, W / 2, y0 + i * lh));
     ctx.restore();
     void logo;
@@ -290,12 +373,12 @@ export class Trailer {
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = INK;
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '30px';
-    ctx.font = '92px "Palatino Linotype", "Book Antiqua", Georgia, serif';
-    ctx.fillText('UNWAKING', W / 2 + 15, H / 2 - 20);
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '4px';
-    ctx.font = 'italic 22px "Palatino Linotype", Georgia, serif'; ctx.fillStyle = '#7c2f1b';
-    ctx.fillText('a first-person RPG on the corpse of a god  ·  Acts I–III', W / 2, H / 2 + 58);
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${30 * U}px`;
+    ctx.font = `${92 * U}px "Palatino Linotype", "Book Antiqua", Georgia, serif`;
+    ctx.fillText('UNWAKING', W / 2 + 15 * U, H / 2 - 20 * U);
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${4 * U}px`;
+    ctx.font = `italic ${22 * U}px "Palatino Linotype", Georgia, serif`; ctx.fillStyle = '#7c2f1b';
+    ctx.fillText('a first-person RPG on the corpse of a god  ·  Acts I–III', W / 2, H / 2 + 58 * U);
     ctx.restore();
   }
 
@@ -355,7 +438,7 @@ export class Trailer {
     document.body.appendChild(view);
     this.view = view;
     const vctx = view.getContext('2d')!;
-    const music = audio.ctx ? buildSoundtrack(audio.ctx, this.cueTimes(), this.duration, audio.ctx.currentTime + 0.1, audio.master) : null;
+    const music = audio.ctx ? buildSoundtrack(audio.ctx, this.cueTimes(), this.drumSpan(), this.duration, audio.ctx.currentTime + 0.1, audio.master) : null;
     let t = 0, last = performance.now();
     const stop = () => { if (!this.playing) return; this.playing = false; music?.stop(); window.removeEventListener('keydown', onKey); this.end(); };
     const onKey = (e: KeyboardEvent) => { if (e.code === 'Escape' || e.code === 'Space') stop(); };
@@ -382,6 +465,13 @@ export class Trailer {
     return cues;
   }
 
+  /** When the drums play, in seconds. */
+  private drumSpan(): [number, number] {
+    let acc = 0, from = -1, to = -1;
+    for (const s of this.shots) { if (s.drums) { if (from < 0) from = acc; to = acc + s.dur; } acc += s.dur; }
+    return [from, to];
+  }
+
   /**
    * Render the whole trailer offline to an MP4 (H.264 + AAC) and return it. Deterministic: it does
    * not depend on the display's frame rate, so it also works in a hidden or throttled tab.
@@ -400,7 +490,7 @@ export class Trailer {
     if (audioOk) audioOk = !!(await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate, numberOfChannels: 2, bitrate: 160000 })).supported;
     if (audioOk) {
       const off = new OfflineAudioContext(2, Math.ceil(total * sampleRate), sampleRate);
-      buildSoundtrack(off, this.cueTimes(), total, 0, off.destination);
+      buildSoundtrack(off, this.cueTimes(), this.drumSpan(), total, 0, off.destination);
       audioBuffer = await off.startRendering();
     }
     const muxer = new Muxer({
@@ -464,10 +554,10 @@ export class Trailer {
 }
 
 /**
- * A generated soundtrack: a dark pad that walks D minor → B♭ → G minor → A, a heartbeat on every
- * title card, a shimmer for the magical stretch, and a final boom under the logo.
+ * A generated soundtrack: a dark pad that walks D minor → B♭ → G minor → A twice, a slow bell tune over it,
+ * a heartbeat on every title card, drums under the fights, a shimmer between, and a final boom under the logo.
  */
-function buildSoundtrack(ctx: BaseAudioContext, cues: number[], total: number, t0: number, out: AudioNode) {
+function buildSoundtrack(ctx: BaseAudioContext, cues: number[], drums: [number, number], total: number, t0: number, out: AudioNode) {
   const nodes: AudioScheduledSourceNode[] = [];
   const master = ctx.createGain(); master.gain.value = 0.8; master.connect(out);
   // reverb
@@ -477,15 +567,16 @@ function buildSoundtrack(ctx: BaseAudioContext, cues: number[], total: number, t
   const wet = ctx.createGain(); wet.gain.value = 0.45; verb.connect(wet); wet.connect(master);
   const bus = ctx.createGain(); bus.gain.value = 1; bus.connect(master); bus.connect(verb);
   const hz = (n: number) => 440 * Math.pow(2, (n - 69) / 12);
-  const chords = [[38, 45, 50, 53], [34, 41, 46, 50], [31, 38, 43, 46], [33, 40, 45, 49]];
-  const seg = total / 4;
+  const round = [[38, 45, 50, 53], [34, 41, 46, 50], [31, 38, 43, 46], [33, 40, 45, 49]];
+  const chords = [...round, ...round];
+  const seg = total / chords.length;
   // pad
   chords.forEach((ch, ci) => {
     const start = t0 + ci * seg, end = start + seg + 1.5;
     for (const n of ch) for (const det of [-6, 5]) {
       const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz(n); o.detune.value = det;
-      const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(300, start); f.frequency.linearRampToValueAtTime(900 + ci * 250, start + seg * 0.7); f.Q.value = 0.7;
-      const gn = ctx.createGain(); gn.gain.setValueAtTime(0.0001, start); gn.gain.linearRampToValueAtTime(0.022 + ci * 0.004, start + 1.6); gn.gain.setValueAtTime(0.022 + ci * 0.004, end - 1.6); gn.gain.linearRampToValueAtTime(0.0001, end);
+      const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(300, start); f.frequency.linearRampToValueAtTime(900 + ci * 125, start + seg * 0.7); f.Q.value = 0.7;
+      const gn = ctx.createGain(); gn.gain.setValueAtTime(0.0001, start); gn.gain.linearRampToValueAtTime(0.022 + ci * 0.002, start + 1.6); gn.gain.setValueAtTime(0.022 + ci * 0.002, end - 1.6); gn.gain.linearRampToValueAtTime(0.0001, end);
       o.connect(f); f.connect(gn); gn.connect(bus); o.start(start); o.stop(end + 0.1); nodes.push(o);
     }
     // sub
@@ -493,10 +584,22 @@ function buildSoundtrack(ctx: BaseAudioContext, cues: number[], total: number, t
     const sg = ctx.createGain(); sg.gain.setValueAtTime(0.0001, start); sg.gain.linearRampToValueAtTime(0.12, start + 2); sg.gain.linearRampToValueAtTime(0.0001, end);
     sub.connect(sg); sg.connect(master); sub.start(start); sub.stop(end + 0.1); nodes.push(sub);
   });
-  // shimmer arpeggio through the middle
-  const arp = [74, 77, 81, 86, 81, 77];
-  for (let t = seg * 1.2; t < seg * 3.3; t += 0.36) {
-    const n = arp[Math.floor(t / 0.36) % arp.length];
+  // a bell tune, one phrase to a chord; it falls silent for the fights and returns an octave up
+  const tune = [[74, 77, 76, 69], [70, 74, 77, 74], [67, 70, 74, 70], [69, 73, 76, 73]];
+  for (let ci = 0; ci < chords.length; ci++) tune[ci % 4].forEach((n, i) => {
+    const at = (ci + 0.06 + i * 0.235) * seg;
+    if (at > total - 6 || (at > drums[0] - 1 && at < drums[1])) return;
+    for (const [mult, vol, len] of [[1, 0.05, 3.2], [2.01, 0.02, 2], [3.9, 0.008, 0.9]]) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = hz(n + (ci > 3 ? 12 : 0)) * mult;
+      const gn = ctx.createGain(), s = t0 + at;
+      gn.gain.setValueAtTime(0.0001, s); gn.gain.linearRampToValueAtTime(vol, s + 0.01); gn.gain.exponentialRampToValueAtTime(0.0001, s + len);
+      o.connect(gn); gn.connect(bus); o.start(s); o.stop(s + len + 0.05); nodes.push(o);
+    }
+  });
+  // shimmer arpeggio through the middle, following the chord underneath
+  for (let t = seg * 2.4; t < seg * 6.6; t += 0.36) {
+    const ch = chords[Math.floor(t / seg)], up = [1, 2, 3, 2];
+    const n = ch[up[Math.floor(t / 0.36) % up.length]] + 24;
     const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = hz(n);
     const gn = ctx.createGain(); const s = t0 + t;
     gn.gain.setValueAtTime(0.0001, s); gn.gain.linearRampToValueAtTime(0.018, s + 0.02); gn.gain.exponentialRampToValueAtTime(0.0001, s + 0.9);
@@ -520,6 +623,20 @@ function buildSoundtrack(ctx: BaseAudioContext, cues: number[], total: number, t
     src.connect(f); f.connect(gn); gn.connect(bus); src.start(s); src.stop(s + dur + 0.05); nodes.push(src);
   };
   cues.forEach((c, i) => { if (c > 1) whoosh(t0 + c - 0.9, 0.9, 0.06); thump(t0 + c + 0.05, 0.5 + i * 0.05); });
+  // drums: a low tom pattern with a dry tick between
+  const beat = 0.3, pattern = [1, 0, 0.5, 0.7, 0, 0.6, 0.85, 0.4];
+  for (let k = 0; drums[0] + k * beat < drums[1] - 0.3; k++) {
+    const s = t0 + drums[0] + k * beat, v = pattern[k % pattern.length];
+    if (v) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(v > 0.8 ? 95 : 130, s); o.frequency.exponentialRampToValueAtTime(v > 0.8 ? 42 : 70, s + 0.22);
+      const gn = ctx.createGain(); gn.gain.setValueAtTime(0.0001, s); gn.gain.linearRampToValueAtTime(0.42 * v, s + 0.006); gn.gain.exponentialRampToValueAtTime(0.0001, s + 0.32);
+      o.connect(gn); gn.connect(bus); o.start(s); o.stop(s + 0.35); nodes.push(o);
+    }
+    const src = ctx.createBufferSource(); src.buffer = noise;
+    const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 5000;
+    const tg = ctx.createGain(); tg.gain.setValueAtTime(k % 2 ? 0.03 : 0.015, s); tg.gain.exponentialRampToValueAtTime(0.0001, s + 0.06);
+    src.connect(f); f.connect(tg); tg.connect(bus); src.start(s); src.stop(s + 0.08); nodes.push(src);
+  }
   // the last stretch: heartbeat quickens, then a boom under the logo
   for (let t = total - 16; t < total - 4.2; t += Math.max(0.55, 1.4 - (t - (total - 16)) * 0.08)) thump(t0 + t, 0.32);
   const boomAt = t0 + total - 4.2;
