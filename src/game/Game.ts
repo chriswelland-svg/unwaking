@@ -160,7 +160,7 @@ export class Game {
     const ps = newPlayerState(opts.name, opts.origin, opts.calling, opts.omen, { skin: opts.skin, hair: opts.hair });
     this.state = {
       version: SAVE_VERSION, created: Date.now(), time: 8.5, vars: {}, quests: {}, journal: [], ledger: [], topics: this.dialogue.startingTopics(),
-      npcs: {}, containers: {}, picked: [], killed: {}, corpses: {}, dropped: [], harvested: {}, customItems: [], customSpells: [],
+      npcs: {}, containers: {}, picked: [], killed: {}, corpses: {}, dropped: [], summoned: [], harvested: {}, customItems: [], customSpells: [],
       bounty: 0, firedHooks: [], powersUsed: {}, mark: null, lastBed: { cell: START.cell, pos: START.pos, yaw: START.yaw }, visited: [],
       merchantGold: {}, bestiary: {}, player: ps, stats: { kills: 0, spellsCast: 0, potionsBrewed: 0, daysSurvived: 0 },
     };
@@ -195,6 +195,7 @@ export class Game {
     this.player.recalcMax();
     this.viewModel.rebuild();
     this.actors.initNpcs();
+    this.actors.restoreSummoned();
     this.lastHour = Math.floor(this.state.time);
     this.lastPulseDay = Math.floor((this.state.time - 6) / 24);
     this.insideTriggers.clear();
@@ -219,6 +220,7 @@ export class Game {
 
   save(slot: string) {
     this.player.writeBack();
+    this.actors.writeBack();
     this.saves.save(slot, this.state);
     this.ui.message(slot === 'quick' ? 'Quicksaved.' : slot === 'auto' ? 'Autosaved.' : 'Game saved.');
   }
@@ -735,11 +737,11 @@ export class Game {
     const lost = Math.floor(st.player.gold * 0.1);
     st.player.gold -= lost;
     st.player.lucidity = 45;
-    st.time += 8;
     this.player.health = Math.max(this.player.health, this.player.maxHealth * 0.5);
     this.ui.closeAll();
     this.ui.fade(() => {
       this.enterCell(bed.cell, bed.pos, bed.yaw);
+      st.time += 8;
       this.ui.message(`You come back to yourself in a familiar bed, hours later, with no memory of the walk. ${lost ? `${lost} coins are missing.` : ''}`, 'dream');
     }, 2.5);
     audio.play('whisper', 1);
@@ -776,6 +778,7 @@ export class Game {
     }
     p.stamina = p.maxStamina;
     st.time += slept;
+    if (slept >= 1) this.actors.recover(p.cellId);
     this.lastHour = Math.floor(st.time);
     // tick down timed effects
     for (const e of p.effects) if (e.remaining !== Infinity) e.remaining -= slept * 3600 / TIME_SCALE;

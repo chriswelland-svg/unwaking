@@ -7,7 +7,7 @@ import type { CreatureDef, ItemDef, NpcDef, SpellDef } from '../types';
 export const SPELLS3: SpellDef[] = [
   { id: 'creature_hymn_bolt', name: 'Hymn-Bolt', kind: 'spell', effects: [{ effect: 'shockDamage', magnitude: 12, duration: 0, range: 'target' }] },
   { id: 'creature_dream_bolt', name: 'Dream-Bolt', kind: 'spell', effects: [{ effect: 'frostDamage', magnitude: 11, duration: 0, range: 'target' }, { effect: 'drainLucidity', magnitude: 6, duration: 0, range: 'target' }] },
-  { id: 'creature_sleeper_lash', name: 'The Sleeper\'s Lash', kind: 'spell', effects: [{ effect: 'frostDamage', magnitude: 16, duration: 0, range: 'target', area: 3 }, { effect: 'drainLucidity', magnitude: 10, duration: 0, range: 'target', area: 3 }] },
+  { id: 'creature_sleeper_lash', name: 'The Sleeper\'s Lash', kind: 'spell', effects: [{ effect: 'frostDamage', magnitude: 18, duration: 0, range: 'target', area: 3 }, { effect: 'drainLucidity', magnitude: 6, duration: 0, range: 'target', area: 3 }] },
 ];
 
 export const ITEMS3: ItemDef[] = [
@@ -32,7 +32,7 @@ export const CREATURES3: CreatureDef[] = [
   // the Dream Ledger made flesh
   { id: 'echo_mercy', name: 'Echo of Mercy', level: 8, health: 75, damage: [7, 12], attackRange: 2.0, windup: 0.5, cooldown: 1.3, moveSpeed: 4.2, ...ALLY,
     model: 'wraith', color: 0xf0e8c0, color2: 0xffffff, scale: 1.0, description: 'Someone you were kind to, remembered by a god.' },
-  { id: 'echo_cruelty', name: 'Echo of Cruelty', level: 8, health: 75, damage: [8, 13], attackRange: 2.0, windup: 0.5, cooldown: 1.3, moveSpeed: 4.0,
+  { id: 'echo_cruelty', name: 'Echo of Cruelty', level: 6, health: 60, damage: [7, 11], attackRange: 2.0, windup: 0.5, cooldown: 1.3, moveSpeed: 4.0,
     aggression: 'hostile', detectRange: 40, model: 'wraith', color: 0x401018, color2: 0xff2040, scale: 1.05, dream: true, description: 'Someone you wronged, remembered by a god.' },
   // faction allies who come with you into the heart
   { id: 'choir_singer', name: 'Choir Singer', level: 8, health: 80, damage: [5, 9], attackRange: 1.8, windup: 0.5, cooldown: 1.4, moveSpeed: 3.6, ...ALLY,
@@ -42,16 +42,16 @@ export const CREATURES3: CreatureDef[] = [
   { id: 'hollowkin_dreamer', name: 'Hollowkin Dreamer', level: 8, health: 70, damage: [5, 9], attackRange: 1.8, windup: 0.5, cooldown: 1.4, moveSpeed: 4.0, ...ALLY,
     model: 'humanoid', color: 0x8070a0, color2: 0xc0b0e0, ranged: { spell: 'creature_dream_bolt', range: 20, cooldown: 2.8 } },
   // guardians of the heart
-  { id: 'heart_sentinel', name: 'Heart Sentinel', level: 12, health: 160, damage: [12, 20], attackRange: 2.6, windup: 0.9, cooldown: 1.9, moveSpeed: 2.8,
-    aggression: 'hostile', detectRange: 20, model: 'golem', color: 0x7a2028, color2: 0xff6080, scale: 1.4, resist: { poison: 1, physical: 0.15 },
+  { id: 'heart_sentinel', name: 'Heart Sentinel', level: 12, health: 145, damage: [11, 18], attackRange: 2.6, windup: 0.9, cooldown: 1.9, moveSpeed: 2.8,
+    aggression: 'hostile', detectRange: 20, model: 'golem', color: 0x7a2028, color2: 0xff6080, scale: 1.4, resist: { poison: 1, pierce: -0.25, slash: -0.2 }, // flesh, not stone
     loot: [{ item: 'ing_dreamsalt', chance: 0.8, min: 1, max: 3 }], description: 'Muscle that grew a will.' },
   { id: 'dream_leech', name: 'Dream Leech', level: 9, health: 60, damage: [8, 13], attackRange: 1.6, windup: 0.5, cooldown: 1.4, moveSpeed: 2.6,
     aggression: 'hostile', detectRange: 14, model: 'leech', color: 0x5a3080, color2: 0xff60c0, scale: 1.8, dream: true,
     loot: [{ item: 'ing_leech_bile', chance: 0.8 }] },
   // the final guardian
-  { id: 'sleepers_dream', name: 'The Sleeper\'s Dream', level: 15, health: 560, damage: [14, 24], attackRange: 3.2, windup: 0.9, cooldown: 1.8, moveSpeed: 3.0,
+  { id: 'sleepers_dream', name: 'The Sleeper\'s Dream', level: 15, health: 600, damage: [18, 28], poise: 130, attackRange: 3.2, windup: 0.9, cooldown: 1.8, moveSpeed: 3.0,
     aggression: 'hostile', detectRange: 40, model: 'wraith', color: 0x5a2848, color2: 0xff5080, scale: 3.0,
-    ranged: { spell: 'creature_sleeper_lash', range: 26, cooldown: 2.4 }, dream: true, resist: { frost: 0.6, physical: 0.25, poison: 1 },
+    ranged: { spell: 'creature_sleeper_lash', range: 26, cooldown: 2.4 }, dream: true, resist: { frost: 0.6, physical: 0.15, pierce: -0.15, shock: 0.4, poison: 1 },
     description: 'Everything the Sleeper ever dreamed, standing up at once.' },
 ];
 

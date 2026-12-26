@@ -23,6 +23,7 @@ const MAX_ATTACKERS = 3;
 const STRIKE_TIME = 0.22;
 const STAGGER_TIME = 0.9;
 const LOSE_TRACK = 6; // seconds out of sight before a hunter gives up
+const ALLY_LOSE_TRACK = 2;
 
 export class Actor extends Combatant {
   readonly isPlayer = false;
@@ -225,7 +226,7 @@ export class Actor extends Combatant {
   protected override onDamaged(amount: number, kind: DamageKind, source: Combatant | null) {
     if (kind === 'lucidity') return;
     if (this.phantom && source?.isPlayer) { this.vanish(); return; }
-    const friendly = this.ally && !!source && (source.isPlayer || (source as Actor).ally);
+    const friendly = source === this || (this.ally && !!source && (source.isPlayer || (source as Actor).ally));
     if (source && !friendly) {
       if (source.isPlayer) G.onPlayerHitActor(this, amount);
       if (!this.hostile || this.target !== source) this.provoke(source);
@@ -303,6 +304,9 @@ export class Actor extends Combatant {
       if (!this.target || this.target.dead) this.target = G.actors.nearestTo(this, 20) ?? (player.dead ? null : player);
       if (this.state === 'idle' || this.state === 'wander') this.setState('chase');
     } else if (this.ally) {
+      // someone they can no longer see is not worth being left behind for
+      this.unseen = this.target && !this.hasLineTo(this.target) ? this.unseen + dt : 0;
+      if (this.unseen > ALLY_LOSE_TRACK) { this.target = null; this.unseen = 0; this.setState('idle'); }
       if (!this.target || this.target.dead || this.target.isPlayer) {
         this.target = G.actors.enemyOf(this, 26);
         if (this.target && (this.state === 'idle' || this.state === 'wander')) this.setState('chase');
@@ -341,6 +345,9 @@ export class Actor extends Combatant {
         if (this.ally) {
           if (player.cellId === this.cell && this.pos.distanceTo(player.pos) > 4.5) { this.wanderTarget = player.pos.clone(); this.setState('wander'); }
           else this.faceToward(player.pos, dt * 2);
+          // step aside for a player walking into them
+          const dx = this.pos.x - player.pos.x, dz = this.pos.z - player.pos.z;
+          if (player.cellId === this.cell && Math.hypot(dx, dz) < this.radius + player.radius + 0.1) this.push(dx, dz, dt * 4);
           break;
         }
         if (this.yaw !== this.homeYaw && this.wanderRadius === 0 && this.pos.distanceTo(this.home) < 0.5) this.yaw += wrapAngle(this.homeYaw - this.yaw) * Math.min(1, dt * 2);
@@ -357,9 +364,10 @@ export class Actor extends Combatant {
       case 'wander': {
         if (!this.wanderTarget) { this.setState('idle'); break; }
         if (this.ally) {
-          this.wanderTarget.copy(player.pos);
+          const seen = this.hasLineTo(player);
+          this.wanderTarget.copy(seen ? player.pos : G.actors.trailTo(this) ?? player.pos);
           const dp = this.pos.distanceTo(player.pos);
-          if (dp < 3) { this.setState('idle'); break; }
+          if (dp < 3 && seen) { this.setState('idle'); break; }
           desired = this.wanderTarget; speed = dp > 7 ? baseSpeed : baseSpeed * 0.6;
           break;
         }
@@ -462,7 +470,7 @@ export class Actor extends Combatant {
         this.sidestep -= dt;
         const sx = -dz * this.sidestepDir, sz = dx * this.sidestepDir;
         dx = dx * 0.3 + sx; dz = dz * 0.3 + sz;
-        const l2 = Math.hypot(dx, dz); dx /= l2; dz /= l2;
+        const l2 = Math.hypot(dx, dz) || 1; dx /= l2; dz /= l2;
       }
       const targetYaw = faceTarget && t ? Math.atan2(-(t.pos.x - this.pos.x), -(t.pos.z - this.pos.z)) : Math.atan2(-dx, -dz);
       this.yaw += wrapAngle(targetYaw - this.yaw) * Math.min(1, dt * 8);

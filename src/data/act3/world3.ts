@@ -7,7 +7,7 @@ import type { InteriorDef, ItemPlacement, TriggerArea } from '../types';
 
 export const INTERIORS3: InteriorDef[] = [
   {
-    id: 'dng_heart', name: 'The Heart of the Sleeper', style: 'cave', size: [0, 0], height: 9, ambient: 0x2a0c12, lights: [], furniture: [], exit: { pos: [0, 0], yaw: 0 }, dreamrot: 0.4,
+    id: 'dng_heart', name: 'The Heart of the Sleeper', style: 'cave', size: [0, 0], height: 9, ambient: 0x2a0c12, lights: [], furniture: [], exit: { pos: [0, 0], yaw: 0 }, dreamrot: 0.3,
     dungeon: {
       seed: 6661, rooms: 11, theme: 'heart',
       creatures: [{ creature: 'heart_sentinel', weight: 2 }, { creature: 'dream_leech', weight: 3 }, { creature: 'sleepwalker', weight: 2 }, { creature: 'marrow_wraith', weight: 1 }, { creature: 'dreamrot_hound', weight: 2 }],

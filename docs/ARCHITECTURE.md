@@ -51,7 +51,7 @@ src/
 ## Key decisions
 
 - **One state object.** `WorldState` holds everything that changes: time, vars, quests, journal,
-  Dream Ledger, NPC states, container contents, kills, corpses, dropped items, harvested plants,
+  Dream Ledger, NPC states, container contents, kills, corpses, summoned creatures, dropped items, harvested plants,
   custom spells/potions, bounty, the player. Saving is `JSON.stringify`. The same shape is the
   foundation for co-op later: the host owns the state, and clients send intents.
 - **Cells**, as in Morrowind. The exterior is one cell (about 1 km², 256² heightfield). Interiors and
