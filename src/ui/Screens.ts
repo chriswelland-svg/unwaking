@@ -22,7 +22,7 @@ import { checkAll, run } from '../game/Script';
 // ───────────────────────── helpers ─────────────────────────
 function win(name: string, title: string, body: HTMLElement, ui: UI, opts: { cls?: string; closable?: boolean; modal?: boolean; onClose?: () => void } = {}): Screen {
   const closable = opts.closable ?? true;
-  const el = h('div', { class: 'overlay' }, h('div', { class: `window ${opts.cls ?? name}` },
+  const el = h('div', { class: 'overlay' }, h('div', { class: `window ${opts.cls ?? `win-${name}`}` },
     h('div', { class: 'win-title' }, h('span', null, title), closable ? h('button', { class: 'win-close', onclick: () => ui.pop(name) }, '✕') : null),
     h('div', { class: 'win-body' }, body),
   ));
@@ -340,24 +340,24 @@ let mapImage: HTMLCanvasElement | null = null;
 export function mapScreen(ui: UI): Screen {
   const g = ui.game;
   const size = 560;
-  const cv = h('canvas', { width: size, height: size, class: 'map-canvas' }) as HTMLCanvasElement;
+  const cv = h('canvas', { width: size * 2, height: size * 2, class: 'map-canvas', style: `width:${size}px;height:${size}px` }) as HTMLCanvasElement;
   const ctx = cv.getContext('2d')!;
-  if (!mapImage) mapImage = g.world.terrain.renderMap(512);
+  if (!mapImage) mapImage = g.world.terrain.renderMap();
   const toMap = (x: number, z: number): [number, number] => [((x + WORLD_SIZE / 2) / WORLD_SIZE) * size, ((z + WORLD_SIZE / 2) / WORLD_SIZE) * size];
-  ctx.imageSmoothingEnabled = false;
+  ctx.scale(2, 2);
   ctx.drawImage(mapImage, 0, 0, size, size);
   ctx.font = '13px Georgia, serif';
   ctx.textAlign = 'center';
   for (const s of SETTLEMENTS) {
     const [mx, my] = toMap(s.center[0], s.center[1]);
     const known = g.state.visited.includes(s.id);
-    ctx.fillStyle = known ? '#2a1a0a' : 'rgba(40,30,20,0.5)';
+    ctx.fillStyle = known ? '#2a1a0a' : 'rgba(40,30,20,0.6)';
     ctx.beginPath(); ctx.arc(mx, my, known ? 4 : 3, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = known ? '#1a1008' : 'rgba(40,30,20,0.55)';
+    ctx.fillStyle = known ? '#1a1008' : 'rgba(40,30,20,0.7)';
     ctx.fillText(known ? s.name : '?', mx, my - 8);
   }
   for (const t of TRAVEL_POINTS) { const [mx, my] = toMap(t.pos[0], t.pos[1]); ctx.fillStyle = '#5a3a8a'; ctx.fillText('🦋', mx + 10, my + 4); }
-  ctx.font = 'italic 15px Georgia, serif'; ctx.fillStyle = 'rgba(40,20,10,0.55)';
+  ctx.font = 'italic 15px Georgia, serif'; ctx.fillStyle = 'rgba(90,34,18,0.85)';
   const labels: [string, number, number][] = [['Brinewick Strand', 0, 440], ['Redsalt Pans', 330, -10], ['The Mycelweald', -320, -60], ['The Ribspine', 0, -420], ['The Heartwound', 0, 60]];
   for (const [n, x, z] of labels) { const [mx, my] = toMap(x, z); ctx.fillText(n, mx, my); }
   const p = g.player;
@@ -763,6 +763,8 @@ export function loadScreen(ui: UI): Screen {
   return win('load', 'Load', body, ui);
 }
 
+const QUALITY_CHOICES: [string, string][] = [['auto', 'Automatic'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
+
 export function settingsScreen(ui: UI): Screen {
   const g = ui.game, s = g.settings;
   const slider = (label: string, key: 'mouseSensitivity' | 'renderScale' | 'fov' | 'volume' | 'viewDistance', min: number, max: number, step: number) => {
@@ -773,10 +775,13 @@ export function settingsScreen(ui: UI): Screen {
   };
   const inv = h('input', { type: 'checkbox', checked: s.invertY }) as HTMLInputElement;
   inv.addEventListener('change', () => { s.invertY = inv.checked; g.applySettings(); });
+  const quality = h('select', null, QUALITY_CHOICES.map(([id, label]) => h('option', { value: id, selected: s.quality === id }, label))) as HTMLSelectElement;
+  quality.addEventListener('change', () => { s.quality = quality.value as typeof s.quality; g.applySettings(); });
   const body = h('div', { class: 'settings' },
     slider('Mouse sensitivity', 'mouseSensitivity', 0.2, 3, 0.1),
     slider('Field of view', 'fov', 55, 100, 1),
-    slider('Render scale (lower = chunkier pixels, faster)', 'renderScale', 0.3, 1.5, 0.05),
+    h('label', { class: 'setting' }, h('span', null, 'Graphics quality'), quality),
+    slider('Sharpness (lower is faster)', 'renderScale', 0.5, 1.5, 0.05),
     slider('View distance', 'viewDistance', 0.5, 2, 0.1),
     slider('Volume', 'volume', 0, 1, 0.05),
     h('label', { class: 'setting' }, h('span', null, 'Invert mouse Y'), inv),

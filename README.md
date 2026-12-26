@@ -6,6 +6,9 @@ You are a convict ("Tithe") washed ashore, and the only person on the island who
 
 **[Watch the trailer](https://github.com/chriswelland-svg/unwaking/releases/download/v0.3.0/unwaking-trailer.mp4)** (100 seconds, 25 MB MP4)
 
+The world is drawn in ink and parchment, like an illustrated old book. Everything is generated in code: there are
+no image or model files. The linked trailer still shows the older look; the in-game one is current.
+
 ## Run it
 
 ```powershell

@@ -98,9 +98,6 @@ export class UI {
 
   setDream(dream: number, lucid: number) {
     this.dreamEl.style.opacity = String(Math.min(1, dream * 1.2));
-    const canvas = this.game.renderer.domElement;
-    if (dream > 0.01) canvas.style.filter = `saturate(${1 + dream * 0.8}) hue-rotate(${Math.sin(performance.now() / 4000) * dream * 40}deg) contrast(${1 + dream * 0.15})`;
-    else canvas.style.filter = '';
     this.hud.classList.toggle('glitch', lucid < 25);
   }
 

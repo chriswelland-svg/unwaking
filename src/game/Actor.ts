@@ -10,7 +10,7 @@ import { ITEM_BY_ID } from '../data/items';
 import { SPELL_BY_ID } from '../data/magic';
 import { Combatant, type DamageKind } from './Combatant';
 import { G } from './ctx';
-import { creatureRig, humanoid, weaponMesh, type CreatureRig, type HumanoidRig } from '../world/Models';
+import { bendJoints, creatureRig, humanoid, weaponMesh, type CreatureRig, type HumanoidRig } from '../world/Models';
 import { clamp, randRange, wrapAngle } from '../engine/math';
 import { audio } from '../engine/Audio';
 import type { InvEntry } from './State';
@@ -547,6 +547,7 @@ export class Actor extends Combatant {
       h.leftArm.rotation.x = -swing * 0.5 - cast * 1.4;
       h.rightArm.rotation.x = swing * 0.5 - wind * 2.6 + strike * 1.2 - cast * 0.6;
       h.body.position.y = Math.abs(Math.sin(this.anim)) * 0.04 * clamp(speed / 3, 0, 1);
+      bendJoints(h);
       if (this.state === 'talk') h.head.rotation.x = Math.sin(this.anim * 0.7) * 0.05;
       return;
     }

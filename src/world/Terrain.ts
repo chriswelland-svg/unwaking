@@ -6,6 +6,8 @@ import type { RegionDef } from '../data/types';
 const GRID = 256;                       // quads per side
 const CELL = WORLD_SIZE / GRID;         // metres per quad
 const HALF = WORLD_SIZE / 2;
+/** Ground-cover colour and density by region. */
+const GRASS: Record<string, [number, number]> = { shore: [0x8c9a5c, 1], salt: [0xc89a88, 0.05], weald: [0x5a7f86, 0.85], ribs: [0x9c9a72, 0.4], heart: [0x6a2c2c, 0.35] };
 const REGION_REACH: Record<string, number> = { heart: 0.62 };
 
 /**
@@ -17,6 +19,9 @@ export class Terrain {
   private n2 = new Noise2D(311);
   heights = new Float32Array((GRID + 1) * (GRID + 1));
   colors = new Float32Array((GRID + 1) * (GRID + 1) * 3);
+  /** Grass colour (rgb) and density (a) per grid point. */
+  cover = new Uint8Array((GRID + 1) * (GRID + 1) * 4);
+  /** Geometry only; the world gives it a material once the soil textures exist. */
   mesh!: THREE.Mesh;
   private settlementHeights = new Map<string, number>();
 
@@ -141,9 +146,53 @@ export class Terrain {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh = new THREE.Mesh(geo);
+    this.buildCover(geo.attributes.normal as THREE.BufferAttribute);
     this.mesh.name = 'terrain';
+  }
+
+  private buildCover(normals: THREE.BufferAttribute) {
+    const N = GRID + 1, c = new THREE.Color();
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const k = j * N + i, x = -HALF + i * CELL, z = -HALF + j * CELL, h = this.heights[k];
+      let density = 0;
+      c.setRGB(0, 0, 0);
+      if (h > 0.8) {
+        const w = this.regionWeights(x, z), g = new THREE.Color();
+        REGIONS.forEach((r, n) => { const [col, d] = GRASS[r.id] ?? [0x7a8a58, 0.5]; density += d * w[n]; g.setHex(col); c.r += g.r * w[n]; c.g += g.g * w[n]; c.b += g.b * w[n]; });
+        density *= smoothstep(0.72, 0.9, normals.getY(k)) * smoothstep(1.4, 3.2, h) * smoothstep(1.4, 3.6, this.roadDistance(x, z));
+        for (const s of SETTLEMENTS) density *= 0.35 + 0.65 * smoothstep(s.radius * 0.35, s.radius * 0.95, Math.hypot(x - s.center[0], z - s.center[1]));
+      }
+      // square-root encoding keeps the dark tints smooth in 8 bits
+      this.cover[k * 4] = Math.sqrt(c.r) * 255; this.cover[k * 4 + 1] = Math.sqrt(c.g) * 255; this.cover[k * 4 + 2] = Math.sqrt(c.b) * 255; this.cover[k * 4 + 3] = clamp(density, 0, 1) * 255;
+    }
+  }
+
+  coverTexture() {
+    const t = new THREE.DataTexture(this.cover, GRID + 1, GRID + 1, THREE.RGBAFormat);
+    t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+    return t;
+  }
+
+  /** Road strength at one texel per metre: much finer than the 4 m mesh. */
+  splatTexture() {
+    const S = 1024, data = new Uint8Array(S * S);
+    const m = WORLD_SIZE / S;
+    for (const road of ROADS) for (let i = 0; i < road.length - 1; i++) {
+      const [ax, az] = road[i], [bx, bz] = road[i + 1], pad = 6;
+      const x0 = Math.max(0, Math.floor((Math.min(ax, bx) - pad + HALF) / m)), x1 = Math.min(S - 1, Math.ceil((Math.max(ax, bx) + pad + HALF) / m));
+      const z0 = Math.max(0, Math.floor((Math.min(az, bz) - pad + HALF) / m)), z1 = Math.min(S - 1, Math.ceil((Math.max(az, bz) + pad + HALF) / m));
+      for (let pz = z0; pz <= z1; pz++) for (let px = x0; px <= x1; px++) {
+        const x = (px + 0.5) * m - HALF, z = (pz + 0.5) * m - HALF;
+        const wob = 0.9 * this.n2.noise(x * 0.09, z * 0.09);
+        const v = 255 * (1 - smoothstep(1.0, 3.6, distToSegment(x, z, ax, az, bx, bz) + wob));
+        const k = pz * S + px;
+        if (v > data[k]) data[k] = v;
+      }
+    }
+    const t = new THREE.DataTexture(data, S, S, THREE.RedFormat);
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+    return t;
   }
 
   private groundColor(x: number, z: number, h: number, i: number, j: number): number {
@@ -205,27 +254,41 @@ export class Terrain {
   settlementHeight(id: string) { return this.settlementHeights.get(id) ?? 0; }
 
   /** Render a top-down map image (used by the map screen). */
-  renderMap(size = 512): HTMLCanvasElement {
+  renderMap(size = 1024): HTMLCanvasElement {
     const cv = document.createElement('canvas');
     cv.width = size; cv.height = size;
     const ctx = cv.getContext('2d')!;
     const img = ctx.createImageData(size, size);
-    const N = GRID + 1;
+    const N = GRID + 1, cell = WORLD_SIZE / GRID;
+    const height = (px: number, py: number) => {
+      const x = clamp((px / size) * GRID, 0, GRID - 0.001), z = clamp((py / size) * GRID, 0, GRID - 0.001);
+      const i = Math.floor(x), j = Math.floor(z), u = x - i, v = z - j, k = j * N + i;
+      return lerp(lerp(this.heights[k], this.heights[k + 1], u), lerp(this.heights[k + N], this.heights[k + N + 1], u), v);
+    };
+    const paper = [231, 215, 176], ink = [52, 34, 20];
     for (let py = 0; py < size; py++) {
       for (let px = 0; px < size; px++) {
-        const i = Math.min(GRID, Math.floor((px / size) * N)), j = Math.min(GRID, Math.floor((py / size) * N));
-        const k = j * N + i;
-        const h = this.heights[k];
-        let r = this.colors[k * 3] * 255, g = this.colors[k * 3 + 1] * 255, b = this.colors[k * 3 + 2] * 255;
-        // hill shading
-        const hl = i > 0 ? this.heights[k - 1] : h, hu = j > 0 ? this.heights[k - N] : h;
-        const shade = clamp(1 + ((h - hl) + (h - hu)) * 0.06, 0.6, 1.35);
-        r *= shade; g *= shade; b *= shade;
-        if (h < SEA_LEVEL) { const dep = clamp(-h / 14, 0, 1); r = lerp(70, 28, dep); g = lerp(100, 48, dep); b = lerp(110, 70, dep); }
-        // parchment tint
-        r = r * 0.75 + 0.25 * 200; g = g * 0.75 + 0.25 * 180; b = b * 0.75 + 0.25 * 140;
+        const h = height(px, py) - SEA_LEVEL, e = height(px + 1.5, py) - SEA_LEVEL, s = height(px, py + 1.5) - SEA_LEVEL;
+        const grain = 0.97 + 0.05 * Math.random();
+        let r = paper[0], g = paper[1], b = paper[2], line = 0;
+        if (h > 0) {
+          // a thin wash of the region's own colour
+          const i = Math.min(GRID, Math.round((px / size) * GRID)), j = Math.min(GRID, Math.round((py / size) * GRID)), k = (j * N + i) * 3;
+          const cr = Math.sqrt(this.colors[k]) * 255, cg = Math.sqrt(this.colors[k + 1]) * 255, cb = Math.sqrt(this.colors[k + 2]) * 255;
+          r = lerp(r, (r * cr) / 200, 0.55); g = lerp(g, (g * cg) / 200, 0.55); b = lerp(b, (b * cb) / 200, 0.55);
+          // slopes falling away from the light are hatched, more densely where they are steep
+          const slope = ((h - e) + (h - s)) / cell / 1.5 * (size / GRID);
+          const stripe = Math.abs((((px + py) / 5) % 1) - 0.5) * 2;
+          if (slope > 0.12 && stripe > 1 - clamp(slope * 0.9, 0, 0.6)) line = 0.55;
+        } else {
+          const dep = clamp(-h / 14, 0, 1);
+          r = lerp(196, 214, dep); g = lerp(198, 203, dep); b = lerp(176, 168, dep);
+          // engraved ripples hugging the shore
+          for (const d of [-1.2, -3, -5.5]) if ((h - d) * (e - d) < 0 || (h - d) * (s - d) < 0) line = 0.38;
+        }
+        if (h * e < 0 || h * s < 0) line = 1;
         const o = (py * size + px) * 4;
-        img.data[o] = clamp(r, 0, 255); img.data[o + 1] = clamp(g, 0, 255); img.data[o + 2] = clamp(b, 0, 255); img.data[o + 3] = 255;
+        img.data[o] = lerp(r, ink[0], line) * grain; img.data[o + 1] = lerp(g, ink[1], line) * grain; img.data[o + 2] = lerp(b, ink[2], line) * grain; img.data[o + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);

@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { Input } from '../engine/Input';
 import { audio } from '../engine/Audio';
 import { clamp, lerpColor } from '../engine/math';
+import { Pipeline } from '../render/pipeline';
+import { ENV } from '../render/env';
 import { World, type Cell, type DoorData, type HarvestData, type Interactable } from '../world/World';
 import { itemPickupMesh } from '../world/Models';
 import { setGame } from './ctx';
@@ -30,8 +32,18 @@ import { SAVE_VERSION, SaveSystem } from './SaveSystem';
 import { run } from './Script';
 import { Trailer } from './Trailer';
 
-export interface Settings { mouseSensitivity: number; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean }
-const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 0.6, fov: 72, volume: 0.7, viewDistance: 1, showHints: true };
+export type Quality = 'low' | 'medium' | 'high';
+interface QualityLevel { samples: number; ao: boolean; shadow: number; grass: number; pixels: number }
+const QUALITY: Record<Quality, QualityLevel> = {
+  low: { samples: 0, ao: false, shadow: 1024, grass: 0.25, pixels: 0.8 },
+  medium: { samples: 2, ao: true, shadow: 1536, grass: 0.6, pixels: 1 },
+  high: { samples: 4, ao: true, shadow: 2048, grass: 1, pixels: 1.5 }, // pixels: most drawn per CSS pixel on dense screens
+};
+/** Automatic quality steps down when frames stay slower than this (seconds). */
+const SLOW_FRAME = 1 / 34;
+
+export interface Settings { mouseSensitivity: number; invertY: boolean; renderScale: number; fov: number; volume: number; viewDistance: number; showHints: boolean; quality: Quality | 'auto' }
+const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 1, fov: 72, volume: 0.7, viewDistance: 1, showHints: true, quality: 'auto' };
 
 const TIME_SCALE = 30; // game seconds per real second
 /** Kills before a creature's weaknesses show under its health bar. */
@@ -40,6 +52,7 @@ const FREE_BEDS = ['int_maren_hut'];
 
 export class Game {
   renderer: THREE.WebGLRenderer;
+  pipeline: Pipeline;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(72, 1, 0.08, 1200);
   input: Input;
@@ -78,9 +91,14 @@ export class Game {
 
   constructor(container: HTMLElement) {
     setGame(this);
-    this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}') };
+    const saved = JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}');
+    if (!saved.quality) delete saved.renderScale; // from the old low-resolution look
+    this.settings = { ...DEFAULT_SETTINGS, ...saved };
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.pipeline = new Pipeline(this.renderer);
     this.canvas = this.renderer.domElement;
     this.canvas.id = 'game-canvas';
     container.appendChild(this.canvas);
@@ -98,15 +116,36 @@ export class Game {
   /** Heavy one-time world generation (terrain, props, buildings). */
   buildWorld() {
     this.world = new World();
-    this.scene.add(this.world.sky.group, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
+    this.scene.add(this.world.sky.group, this.world.sky.fill, this.actors.group, this.combat.group, this.particles.points, this.droppedGroup);
+    this.applyQuality();
   }
 
   applySettings() {
-    this.renderer.setPixelRatio(this.settings.renderScale);
+    this.applyQuality();
     this.camera.fov = this.settings.fov;
     audio.setVolume(this.settings.volume);
     this.resize();
     localStorage.setItem('unwaking_settings', JSON.stringify(this.settings));
+  }
+
+  private autoQuality: Quality = 'high';
+  private slowTime = 0;
+  private applyQuality() {
+    const q = QUALITY[this.settings.quality === 'auto' ? this.autoQuality : this.settings.quality];
+    this.renderer.setPixelRatio(this.settings.renderScale * Math.min(q.pixels, Math.max(1, window.devicePixelRatio)));
+    this.pipeline.setSamples(q.samples);
+    this.pipeline.ao = q.ao;
+    this.world?.setQuality(q.grass, q.shadow);
+  }
+
+  /** Under automatic quality, step down once play has been slow for a few seconds. Never steps back up, so it cannot flicker. */
+  private watchFrameTime(dt: number) {
+    if (this.settings.quality !== 'auto' || this.autoQuality === 'low' || document.hidden) return;
+    this.slowTime = clamp(this.slowTime + (dt > SLOW_FRAME ? dt : -dt * 2), 0, 4);
+    if (this.slowTime < 4) return;
+    this.slowTime = 0;
+    this.autoQuality = this.autoQuality === 'high' ? 'medium' : 'low';
+    this.applyQuality(); this.resize();
   }
 
   resize() {
@@ -341,13 +380,21 @@ export class Game {
     this.ui.updateHUD(dt);
   }
 
-  private render(_dt: number) {
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
-    if (!this.player.dead) {
-      this.renderer.clearDepth();
-      this.renderer.render(this.viewModel.scene, this.viewModel.camera);
-    }
+  private render(dt: number) {
+    this.watchFrameTime(dt);
+    this.draw(!this.player.dead);
+  }
+
+  /** Draw the current scene through the post-processing pipeline. */
+  draw(hands: boolean) {
+    const sky = this.world.sky;
+    ENV.uTime.value = performance.now() / 1000;
+    ENV.uFogRange.value.set(this.fog.near, this.fog.far);
+    ENV.uFogCol.value.copy(this.fog.color);
+    if (!this.currentCell?.interior) this.world.updateView(this.camera.position);
+    this.pipeline.exposure = sky.exposure;
+    this.pipeline.aoFar = Math.min(70, this.fog.far * 0.45);
+    this.pipeline.render(this.scene, this.camera, hands ? this.viewModel : null, ENV.uTime.value);
   }
 
   private menuAngle = 0;
@@ -364,8 +411,7 @@ export class Game {
     this.camera.lookAt(0, 20, -120);
     this.world.sky.update(17.5, 0x9aa8b0, this.camera.position, 0);
     this.fog.color.copy(this.world.sky.fogColor); this.fog.near = 80; this.fog.far = 700;
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
+    this.draw(false);
   }
 
   private updateEnvironment(_dt: number) {
@@ -391,7 +437,7 @@ export class Game {
       const nightF = 0.55 + 0.45 * this.world.sky.daylight;
       this.fog.near = near * vd * nightF;
       this.fog.far = far * vd * (0.6 + 0.4 * this.world.sky.daylight) * (1 - dream * 0.4);
-      this.camera.far = Math.max(400, this.fog.far + 50);
+      this.camera.far = 1200;
       this.renderer.setClearColor(this.fog.color);
       this.world.sky.ambient.intensity += nightEye / 100;
       // regions
@@ -409,6 +455,7 @@ export class Game {
       this.renderer.setClearColor(this.fog.color);
     }
     this.camera.updateProjectionMatrix();
+    this.pipeline.dream = dream;
     this.ui.setDream(dream, lucid);
   }
 

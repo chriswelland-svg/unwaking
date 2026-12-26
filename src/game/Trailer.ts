@@ -29,6 +29,8 @@ const W = 1280, H = 720, FPS = 30;
 const ease = (t: number) => t * t * (3 - 2 * t);
 const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
+const PAPER = '#e4d3ac', INK = '#2b1d12';
+
 export class Trailer {
   private shots: Shot[] = [];
   private comp = document.createElement('canvas');
@@ -220,7 +222,7 @@ export class Trailer {
     const fade = Math.min(1, lt / 0.45, (shot.dur - lt) / 0.45);
     const ctx = this.ctx;
     if (shot.card) {
-      ctx.fillStyle = '#050307'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
       this.drawCard(shot.card, fade, i === this.shots.length - 1);
       return;
     }
@@ -250,23 +252,23 @@ export class Trailer {
     (g as unknown as { updateEnvironment(dt: number): void }).updateEnvironment(dt);
     cam.aspect = W / H; cam.updateProjectionMatrix();
     const r = g.renderer;
-    r.clear(); r.render(g.scene, cam);
-    if (shot.firstPerson) { r.clearDepth(); g.viewModel.camera.aspect = W / H; g.viewModel.camera.updateProjectionMatrix(); r.render(g.viewModel.scene, g.viewModel.camera); }
+    if (shot.firstPerson) { g.viewModel.camera.aspect = W / H; g.viewModel.camera.updateProjectionMatrix(); }
+    g.draw(!!shot.firstPerson);
     // composite: footage, letterbox, fades, caption
     ctx.drawImage(r.domElement, 0, 0, W, H);
     const bar = Math.round(H * 0.11);
-    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, bar); ctx.fillRect(0, H - bar, W, bar);
+    ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, bar); ctx.fillRect(0, H - bar, W, bar);
+    ctx.fillStyle = INK; ctx.fillRect(0, bar, W, 2); ctx.fillRect(0, H - bar - 2, W, 2);
     if (shot.caption) {
       const ca = Math.min(1, Math.max(0, (lt - 0.6) / 0.6), (shot.dur - lt - 0.3) / 0.6);
       if (ca > 0) {
-        ctx.save(); ctx.globalAlpha = ca; ctx.fillStyle = '#e8dcc0';
+        ctx.save(); ctx.globalAlpha = ca; ctx.fillStyle = INK;
         ctx.font = 'italic 26px "Palatino Linotype", "Book Antiqua", Georgia, serif'; ctx.textAlign = 'left';
-        ctx.shadowColor = '#000'; ctx.shadowBlur = 8;
-        ctx.fillText(shot.caption, 70, H - bar - 34);
+        ctx.fillText(shot.caption, 70, H - bar / 2 + 9);
         ctx.restore();
       }
     }
-    if (fade < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - Math.max(0, fade)})`; ctx.fillRect(0, 0, W, H); }
+    if (fade < 1) { ctx.fillStyle = `rgba(228, 211, 172, ${1 - Math.max(0, fade)})`; ctx.fillRect(0, 0, W, H); }
   }
 
   private drawCard(lines: string[], alpha: number, logo: boolean) {
@@ -274,8 +276,7 @@ export class Trailer {
     ctx.save();
     ctx.globalAlpha = Math.max(0, alpha);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#e8dcc0';
-    ctx.shadowColor = 'rgba(160, 60, 200, 0.5)'; ctx.shadowBlur = 24;
+    ctx.fillStyle = INK;
     const lh = 50, y0 = H / 2 - ((lines.length - 1) * lh) / 2;
     ctx.font = '36px "Palatino Linotype", "Book Antiqua", Georgia, serif';
     lines.forEach((l, i) => ctx.fillText(l, W / 2, y0 + i * lh));
@@ -288,12 +289,12 @@ export class Trailer {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#f0e4c8'; ctx.shadowColor = 'rgba(200, 60, 120, 0.8)'; ctx.shadowBlur = 40;
+    ctx.fillStyle = INK;
     (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '30px';
     ctx.font = '92px "Palatino Linotype", "Book Antiqua", Georgia, serif';
     ctx.fillText('UNWAKING', W / 2 + 15, H / 2 - 20);
     (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '4px';
-    ctx.shadowBlur = 10; ctx.font = 'italic 22px "Palatino Linotype", Georgia, serif'; ctx.fillStyle = '#d8c8a8';
+    ctx.font = 'italic 22px "Palatino Linotype", Georgia, serif'; ctx.fillStyle = '#7c2f1b';
     ctx.fillText('a first-person RPG on the corpse of a god  ·  Acts I–III', W / 2, H / 2 + 58);
     ctx.restore();
   }
@@ -304,7 +305,7 @@ export class Trailer {
     const logoStart = total - 4.2;
     if (time > logoStart) {
       const a = Math.min(1, (time - logoStart) / 1.2);
-      this.ctx.fillStyle = `rgba(0,0,0,${0.55 * a})`; this.ctx.fillRect(0, 0, W, H);
+      this.ctx.fillStyle = `rgba(228, 211, 172, ${0.72 * a})`; this.ctx.fillRect(0, 0, W, H);
       this.drawLogo(a * Math.min(1, (total - time) / 0.6 + 0.0001));
     }
   }
@@ -320,7 +321,6 @@ export class Trailer {
     g.input.unlock();
     g.renderer.setPixelRatio(1);
     g.renderer.setSize(W, H, false);
-    g.renderer.domElement.style.filter = '';
     this.savedView = g.settings.viewDistance;
     g.settings.viewDistance = 2.0;
     g.camera.add(this.key);
@@ -351,7 +351,7 @@ export class Trailer {
     this.playing = true;
     const view = document.createElement('canvas');
     view.width = W; view.height = H;
-    view.style.cssText = 'position:fixed;inset:0;margin:auto;width:100vw;height:100vh;object-fit:contain;background:#000;z-index:200;cursor:pointer';
+    view.style.cssText = 'position:fixed;inset:0;margin:auto;width:100vw;height:100vh;object-fit:contain;background:#d9c79c;z-index:200;cursor:pointer';
     document.body.appendChild(view);
     this.view = view;
     const vctx = view.getContext('2d')!;
