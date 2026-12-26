@@ -26,7 +26,7 @@ import type { ContainerDef } from '../data/types';
 import { NPC_BY_ID } from '../data/npcs';
 import { FACTION_BY_ID } from '../data/creatures';
 import { UI } from '../ui/UI';
-import { SaveSystem } from './SaveSystem';
+import { SAVE_VERSION, SaveSystem } from './SaveSystem';
 import { run } from './Script';
 import { Trailer } from './Trailer';
 
@@ -34,6 +34,8 @@ export interface Settings { mouseSensitivity: number; invertY: boolean; renderSc
 const DEFAULT_SETTINGS: Settings = { mouseSensitivity: 1, invertY: false, renderScale: 0.6, fov: 72, volume: 0.7, viewDistance: 1, showHints: true };
 
 const TIME_SCALE = 30; // game seconds per real second
+/** Kills before a creature's weaknesses show under its health bar. */
+export const KNOWN_AFTER = 3;
 const FREE_BEDS = ['int_maren_hut'];
 
 export class Game {
@@ -118,10 +120,10 @@ export class Game {
   newGame(opts: { name: string; origin: string; calling: string; omen: string; skin: number; hair: number }) {
     const ps = newPlayerState(opts.name, opts.origin, opts.calling, opts.omen, { skin: opts.skin, hair: opts.hair });
     this.state = {
-      version: 1, created: Date.now(), time: 8.5, vars: {}, quests: {}, journal: [], ledger: [], topics: this.dialogue.startingTopics(),
+      version: SAVE_VERSION, created: Date.now(), time: 8.5, vars: {}, quests: {}, journal: [], ledger: [], topics: this.dialogue.startingTopics(),
       npcs: {}, containers: {}, picked: [], killed: {}, corpses: {}, dropped: [], harvested: {}, customItems: [], customSpells: [],
       bounty: 0, firedHooks: [], powersUsed: {}, mark: null, lastBed: { cell: START.cell, pos: START.pos, yaw: START.yaw }, visited: [],
-      merchantGold: {}, player: ps, stats: { kills: 0, spellsCast: 0, potionsBrewed: 0, daysSurvived: 0 },
+      merchantGold: {}, bestiary: {}, player: ps, stats: { kills: 0, spellsCast: 0, potionsBrewed: 0, daysSurvived: 0 },
     };
     ps.cell = START.cell; ps.pos = [START.pos[0], 0, START.pos[1]]; ps.yaw = START.yaw;
     // starting kit
@@ -138,6 +140,7 @@ export class Game {
     this.player.health = this.player.maxHealth; this.player.magicka = this.player.maxMagicka; this.player.stamina = this.player.maxStamina;
     this.quests.setStage('mq01_washed_ashore', 10);
     this.ui.message('Press E to talk to the old woman. Tab opens your pack, J your journal.', 'hint');
+    this.ui.message('You have a perk to choose. Press K.', 'hint');
   }
 
   loadState(st: WorldState) {
@@ -534,7 +537,7 @@ export class Game {
       }
       case 'harvest': {
         const h = it.data as HarvestData;
-        p.addItem(h.item, 1);
+        p.addItem(h.item, p.has('fullBasket') ? 2 : 1);
         p.exercise('alchemy', 0.15);
         this.state.harvested[it.id] = this.state.time;
         it.hidden = true;
@@ -657,7 +660,12 @@ export class Game {
       st.npcs[a.id] = { ...(st.npcs[a.id] ?? {}), dead: true };
       if (killer?.isPlayer && !a.hostile) { st.bounty += 1000; this.ui.message('Murder! The Wardens will hunt you.', 'crime'); }
       if (killer?.isPlayer && (a.npc?.faction === 'hollowkin' || !a.hostile)) run([{ type: 'ledger', text: `You ended ${a.name}.`, weight: a.hostile ? -1 : -3 }]);
-    } else st.killed[a.id] = st.time;
+    } else {
+      st.killed[a.id] = st.time;
+      const kind = a.creature!.id;
+      st.bestiary[kind] = (st.bestiary[kind] ?? 0) + 1;
+      if (st.bestiary[kind] === KNOWN_AFTER) this.ui.message(`You know the ${a.creature!.name} now: what it fears and what it shrugs off.`, 'skill');
+    }
     if (killer?.isPlayer) st.stats.kills++;
     this.quests.fire('kill', a.creature?.id ?? a.id);
     if (a.tag) this.quests.fire('kill', a.tag);

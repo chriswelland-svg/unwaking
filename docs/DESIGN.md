@@ -124,24 +124,43 @@ Moth-Rider Tull.
 - **Creation:** name → Origin (four peoples) → Calling (class: 5 major + 5 minor skills) → Omen (birth sign).
   It is framed as Old Maren asking what you remember.
 - **Growth:** using a skill gives XP. A skill-up in a major or minor skill counts toward a level (10 needed).
-  At level-up, pick 3 attributes; the bonus is ×1 to ×5 based on how many governed skills rose.
-- **Derived stats:** Health = (End + Str)/2 + level × End/10. Magicka = Int × 1.5 (+ omen). Stamina = Str + Wil + Agi + End.
+  At level-up, pick 3 attributes; each rises by 3, 4 or 5 depending on how much you practised its skills, so no
+  level is wasted. Luck rises by 2.
+- **Perks (`data/perks.ts`):** one point per level, starting with one. Each perk needs its skill at 25, 50 or 75.
+  Perks are what make two characters with the same skills play differently.
+- **Derived stats:** Health = (End + Str)/2 + (3 + End/10) per level. Magicka = Int × 1.5 (+ omen). Stamina = Str + Wil + Agi + End.
   Lucidity = 100.
 
 ### 6.2 Combat
-- Melee: hold to charge (up to 1 s), release to swing. Damage = weapon × (0.5 + charge) × (0.6 + skill/100).
-  Stamina cost scales with weight. At 0 stamina, swings are weak and slow. **Hits always land** if the arc
-  connects.
-- Block: hold right mouse with a shield or weapon. This reduces damage, scaled by the Block skill.
-- Marksman: draw and release arrows. Projectiles have gravity.
-- Magic: cast the readied spell with **R**. Ranges are Self, Touch and Target. Effects stack, and each has magnitude and duration.
-- Enemies: idle → alert → chase → wind-up (telegraph) → strike → recover. Some are ranged (spitters, casters).
-  Phantoms (low lucidity) do no real damage but drain lucidity.
+Fights are simple to play. The build, the gear and the preparation decide them.
+- **Attack against evasion.** Attack = weapon skill + Agility/5 + Luck/10, less when tired. Evasion comes from
+  Agility, Luck, Speed, armour type, armour skill and how much you carry. A blow that connects always does
+  something: glance chance = 35 − 0.8 × (attack − evasion), kept within 3–70%, and a glancing blow does 40%.
+  Critical hits (Luck, skill, perks) do double.
+- **Damage types.** Blades slash, daggers, spears and arrows pierce, blunt weapons crush. Every body has its own
+  resistances (`data/bodies.ts`): shells turn blades and crack under a mace; golems shrug off arrows. Enchanted or
+  coated weapons ignore half of any resistance.
+- **Coatings.** Using a poison, bought or brewed, coats the weapon in hand for 8 hits.
+- **Knowing your enemy.** After three kills of a kind, its weaknesses show under its health bar.
+- **Melee:** hold to charge, release to swing. Damage = weapon × (0.55 + 0.6 × charge) × (0.6 + skill/100) × Strength.
+- **Guard:** a shield catches some blows by itself (Block). Holding right mouse always blocks, for stamina. Only a
+  shield stops arrows and spells.
+- **Armour:** heavy armour protects best but costs 12 evasion and 25% more magicka. No armour favours evasion and magic.
+- **Balance:** heavy and blunt blows wear down an enemy's balance until it staggers.
+- **Enemies** pick from their body's moves: lunges, slams, quick follow-ups. They keep coming while they wind up, so
+  stepping back alone is no defence. At most three press you at once and the rest circle. Kin nearby join in.
+  Archers and casters give ground. The timid run once.
+- **Being seen** takes time, less up close and more if you sneak. Hunters who lose sight of you for six seconds give up.
+- Phantoms (low lucidity) do no real damage but drain lucidity.
 
 ### 6.3 Magic, spellmaking and alchemy
 - Effects: Fire/Frost/Shock/Poison Damage, Drain Lucidity, Restore Health/Magicka/Stamina/Lucidity,
   Fortify Attribute, Feather, Jump, Swift Swim, Water Walking, Levitate, Light, Night-Eye, Calm, Frenzy,
   Detect Life, Mark/Recall, Dreamwalk (pass as a phantom).
+- **Casting never fails.** School skill and Willpower lower the cost (50–145% of base), and skill raises harm and
+  healing (100% at 30, 170% at 100).
+- **Elements:** fire smoulders for 4 s, frost slows, shock drains magicka and staggers, poison ignores armour.
+- **Wards:** Resist Fire, Frost, Shock and Poison, as spells and potions.
 - **Spellmaker** (at Vesna Quill): combine up to 4 effects, each with magnitude, duration and range. Cost =
   Σ base × (mag + 1) × (dur + 1)/10 × rangeMod.
 - **Alchemy:** each ingredient has 4 hidden effects. Your skill reveals more of them (1 at 0, 2 at 15, 3 at 30, 4 at 50).
@@ -164,10 +183,11 @@ Moth-Rider Tull.
 ## 7. Controls (v1)
 | Key | Action |
 |---|---|
-| WASD | move · **Shift** run · **Space** jump · **C** sneak |
+| WASD | move · **Shift** sprint · **Caps Lock** walk/run · **Space** jump · **C** sneak |
 | Mouse | look · **LMB** attack (hold to charge) · **RMB** block |
 | **R** | cast readied spell · **E** interact/talk/loot · **F** draw/sheathe weapon |
 | **Tab / I** | inventory · **J** journal · **M** map · **K** character sheet · **P** spellbook |
+| **1–6** | quick keys: point at an item or spell in a list and press a number to set one |
 | **T** | rest/wait · **F5/F9** quicksave/quickload · **Esc** menu |
 
 ---

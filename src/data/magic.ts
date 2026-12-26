@@ -7,9 +7,9 @@ const SELF: EffectDef['ranges'] = ['self'];
 
 export const EFFECTS: EffectDef[] = [
   // Destruction
-  { id: 'fireDamage', name: 'Fire Damage', school: 'destruction', baseCost: 5, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0xff6a20, description: 'Burns for magnitude points (per second if it has a duration).' },
-  { id: 'frostDamage', name: 'Frost Damage', school: 'destruction', baseCost: 5, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0x8fd8ff, description: 'Freezes for magnitude points.' },
-  { id: 'shockDamage', name: 'Shock Damage', school: 'destruction', baseCost: 7, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0xc8a8ff, description: 'Lightning damage; also drains a little magicka.' },
+  { id: 'fireDamage', name: 'Fire Damage', school: 'destruction', baseCost: 5, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0xff6a20, description: 'Burns for magnitude points (per second if it has a duration), then keeps smouldering.' },
+  { id: 'frostDamage', name: 'Frost Damage', school: 'destruction', baseCost: 5, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0x8fd8ff, description: 'Freezes for magnitude points and slows the target.' },
+  { id: 'shockDamage', name: 'Shock Damage', school: 'destruction', baseCost: 7, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0xc8a8ff, description: 'Lightning damage; drains a little magicka and staggers.' },
   { id: 'poison', name: 'Poison', school: 'destruction', baseCost: 9, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0x7ad04a, description: 'Damage over time that ignores armour.' },
   { id: 'damageStamina', name: 'Damage Stamina', school: 'destruction', baseCost: 2, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0xd0c040, description: 'Drains stamina.' },
   { id: 'burden', name: 'Burden', school: 'alteration', baseCost: 1, harmful: true, hasMagnitude: true, hasDuration: true, ranges: ALL, color: 0x806040, description: 'Adds weight to the target.' },
@@ -26,6 +26,10 @@ export const EFFECTS: EffectDef[] = [
   { id: 'fortifyHealth', name: 'Fortify Health', school: 'restoration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0x40e070, description: 'Raises maximum health.' },
   // Alteration
   { id: 'shield', name: 'Shield', school: 'alteration', baseCost: 2, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xc0d0e0, description: 'Adds magnitude to your armour rating.' },
+  { id: 'resistFire', name: 'Resist Fire', school: 'alteration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xff9a60, description: 'Reduces fire damage taken by magnitude percent.' },
+  { id: 'resistFrost', name: 'Resist Frost', school: 'alteration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xb0e8ff, description: 'Reduces frost damage taken by magnitude percent.' },
+  { id: 'resistShock', name: 'Resist Shock', school: 'alteration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xe0c8ff, description: 'Reduces shock damage taken by magnitude percent.' },
+  { id: 'resistPoison', name: 'Resist Poison', school: 'alteration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xa8e088, description: 'Reduces poison damage taken by magnitude percent.' },
   { id: 'feather', name: 'Feather', school: 'alteration', baseCost: 1, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xe0f0ff, description: 'Reduces carried weight by magnitude.' },
   { id: 'jump', name: 'Jump', school: 'alteration', baseCost: 3, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0xa0ffe0, description: 'Leap much higher.' },
   { id: 'swiftSwim', name: 'Swift Swim', school: 'alteration', baseCost: 2, harmful: false, hasMagnitude: true, hasDuration: true, ranges: SELF, color: 0x40a0c0, description: 'Swim faster.' },
@@ -67,6 +71,10 @@ export const SPELLS: SpellDef[] = [
   { id: 'spell_moth_ascent', name: 'Moth\'s Ascent', kind: 'spell', effects: [{ effect: 'levitate', magnitude: 1, duration: 15, range: 'self' }] },
   { id: 'spell_hasten', name: 'Hasten', kind: 'spell', effects: [{ effect: 'speed', magnitude: 40, duration: 30, range: 'self' }] },
   { id: 'spell_bonecoat', name: 'Bonecoat', kind: 'spell', effects: [{ effect: 'shield', magnitude: 15, duration: 60, range: 'self' }] },
+  { id: 'spell_emberskin', name: 'Emberskin', kind: 'spell', effects: [{ effect: 'resistFire', magnitude: 40, duration: 60, range: 'self' }] },
+  { id: 'spell_rimeskin', name: 'Rimeskin', kind: 'spell', effects: [{ effect: 'resistFrost', magnitude: 40, duration: 60, range: 'self' }] },
+  { id: 'spell_stillskin', name: 'Stillskin', kind: 'spell', effects: [{ effect: 'resistShock', magnitude: 40, duration: 60, range: 'self' }] },
+  { id: 'spell_cleanblood', name: 'Clean Blood', kind: 'spell', effects: [{ effect: 'resistPoison', magnitude: 40, duration: 60, range: 'self' }] },
   { id: 'spell_tidesong', name: 'Tidesong', kind: 'spell', effects: [{ effect: 'swiftSwim', magnitude: 50, duration: 60, range: 'self' }] },
   // Dreamweaving
   { id: 'spell_candlewisp', name: 'Candlewisp', kind: 'spell', effects: [{ effect: 'light', magnitude: 20, duration: 120, range: 'self' }] },

@@ -87,6 +87,15 @@ export const ITEMS: ItemDef[] = [
   { id: 'potion_waterwalk', name: 'Strider\'s Tonic', type: 'potion', weight: 0.5, value: 40, icon: '🧪', color: 0x60c0ff, effects: [{ effect: 'waterWalking', magnitude: 1, duration: 90, range: 'self' }] },
   { id: 'potion_levitate', name: 'Moth-Dust Elixir', type: 'potion', weight: 0.5, value: 90, icon: '🧪', color: 0xd0e8ff, effects: [{ effect: 'levitate', magnitude: 1, duration: 30, range: 'self' }] },
 
+  // ── Wards and weapon coatings ──
+  { id: 'potion_ward_fire', name: 'Ember Ward', type: 'potion', weight: 0.5, value: 30, icon: '🧪', color: 0xff9a60, effects: [{ effect: 'resistFire', magnitude: 50, duration: 120, range: 'self' }] },
+  { id: 'potion_ward_frost', name: 'Rime Ward', type: 'potion', weight: 0.5, value: 30, icon: '🧪', color: 0xb0e8ff, effects: [{ effect: 'resistFrost', magnitude: 50, duration: 120, range: 'self' }] },
+  { id: 'potion_ward_shock', name: 'Still Ward', type: 'potion', weight: 0.5, value: 30, icon: '🧪', color: 0xe0c8ff, effects: [{ effect: 'resistShock', magnitude: 50, duration: 120, range: 'self' }] },
+  { id: 'potion_ward_poison', name: 'Clean-Blood Tonic', type: 'potion', weight: 0.5, value: 30, icon: '🧪', color: 0xa8e088, effects: [{ effect: 'resistPoison', magnitude: 50, duration: 120, range: 'self' }] },
+  { id: 'coat_saltfire', name: 'Saltfire Oil', type: 'potion', weight: 0.3, value: 35, icon: '☠️', color: 0xff6a20, effects: [{ effect: 'fireDamage', magnitude: 7, duration: 0, range: 'touch' }], description: 'Rub it on a blade or arrowheads. Keep it away from lamps.' },
+  { id: 'coat_leech', name: 'Leech Venom', type: 'potion', weight: 0.3, value: 35, icon: '☠️', color: 0x7ad04a, effects: [{ effect: 'poison', magnitude: 2, duration: 5, range: 'touch' }], description: 'Weapon coating pressed from brine leeches.' },
+  { id: 'coat_rime', name: 'Rime Oil', type: 'potion', weight: 0.3, value: 35, icon: '☠️', color: 0x8fd8ff, effects: [{ effect: 'frostDamage', magnitude: 6, duration: 0, range: 'touch' }], description: 'Weapon coating. The jar is always cold.' },
+
   // ── Food ──
   { id: 'smoked_herring', name: 'Smoked Herring', type: 'food', weight: 0.3, value: 2, icon: '🐟', effects: [{ effect: 'restoreHealth', magnitude: 5, duration: 0, range: 'self' }, { effect: 'restoreStamina', magnitude: 10, duration: 0, range: 'self' }] },
   { id: 'salt_bread', name: 'Salt Bread', type: 'food', weight: 0.4, value: 2, icon: '🍞', effects: [{ effect: 'restoreStamina', magnitude: 20, duration: 0, range: 'self' }] },

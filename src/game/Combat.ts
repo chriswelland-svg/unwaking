@@ -1,13 +1,13 @@
 /** Melee resolution, projectiles (arrows & spell bolts) and hit particles. */
 import * as THREE from 'three';
-import type { SkillId, SpellDef } from '../data/types';
+import type { ItemDef, PhysicalType, SkillId, SpellDef } from '../data/types';
 import { EFFECT_BY_ID } from '../data/magic';
 import { G } from './ctx';
 import type { Combatant } from './Combatant';
 import type { Actor } from './Actor';
 import { audio } from '../engine/Audio';
 import { itemDef } from './State';
-import { randRange } from '../engine/math';
+import { clamp, randRange } from '../engine/math';
 
 interface Projectile {
   mesh: THREE.Object3D;
@@ -18,6 +18,9 @@ interface Projectile {
   life: number;
   spell?: SpellDef;
   damage?: number;
+  scale?: number;         // how strongly the spell was cast
+  pierce?: boolean;       // carries on through the first body
+  passed?: Combatant;     // the body it already went through
   ammo?: string;
   light?: THREE.PointLight;
   color: number;
@@ -25,6 +28,13 @@ interface Projectile {
 }
 
 interface Particle { pos: THREE.Vector3; vel: THREE.Vector3; life: number; max: number; color: THREE.Color }
+
+/** Blades slash, daggers and spears pierce, blunt weapons (and fists) crush. */
+export function weaponType(w: ItemDef | null): PhysicalType {
+  const wd = w?.weapon;
+  if (!wd) return 'crush';
+  return wd.type ?? (wd.class === 'blunt' ? 'crush' : wd.class === 'blade' && wd.model !== 'dagger' ? 'slash' : 'pierce');
+}
 
 export class Particles {
   private max = 600;
@@ -75,77 +85,124 @@ export class Combat {
 
   clear() { for (const p of this.projectiles) this.group.remove(p.mesh); this.projectiles = []; }
 
+  /**
+   * Weigh an attack against the target's evasion. A blow that connects always does something: at worst it
+   * glances for 40%, at best it is a critical for double.
+   */
+  private roll(attack: number, target: Combatant, crit: number): { mult: number; glance: boolean; crit: boolean } {
+    if (Math.random() * 100 < clamp(35 - (attack - target.evasion()) * 0.8, 3, 70)) return { mult: 0.4, glance: true, crit: false };
+    const c = Math.random() * 100 < crit;
+    return { mult: c ? 2 : 1, glance: false, crit: c };
+  }
+
   /** Player melee strike at the swing's hit frame. */
   playerMeleeHit(charge: number) {
     const p = G.player;
     const w = p.weaponDef();
     const wd = w?.weapon && w.weapon.class !== 'bow' ? w.weapon : null;
-    const reach = wd?.reach ?? 1.6;
+    const cls = (wd?.class ?? 'blunt') as SkillId;
+    const full = charge > 0.85;
+    const reach = (wd?.reach ?? 1.6) + (cls === 'spear' && p.has('longReach') ? 0.5 : 0);
     const dir = G.lookDir();
-    const eye = G.camera.position;
-    let best: Actor | null = null, bestD = Infinity;
+    const most = cls === 'blade' && p.has('wideCuts') ? 3 : cls === 'spear' && p.has('skewer') ? 2 : 1;
+    const struck = this.inFront(reach).slice(0, most);
+    if (!struck.length) return;
+    const running = p.runningStart && p.has('runningBlow');
+    let poise = (4 + (w?.weight ?? 2) * 0.6) * (0.6 + charge);
+    if (cls === 'blunt') poise *= 1.4 * (p.has('bonebreaker') ? 1.5 : 1);
+
+    struck.forEach((a, i) => {
+      const base = wd ? randRange(wd.damage[0], wd.damage[1]) : randRange(1, 3);
+      let dmg = base * (0.55 + 0.6 * charge) * (0.6 + p.skill(cls) / 100) * (0.8 + p.attr('strength') / 200) * (0.6 + 0.4 * p.stamina / p.maxStamina);
+      if (i) dmg *= 0.6;
+      if (running) dmg *= 1.4;
+      let hit = { mult: 1, glance: false, crit: false };
+      if (p.sneaking && a.target !== p) { dmg *= (wd?.model === 'dagger' ? 3 : 2) * (p.has('openThroat') ? 1.5 : 1); G.ui.message('Sneak attack!'); p.exercise('sneak', 1.5); }
+      else hit = this.roll(p.attackRating(cls), a, p.critChance(cls));
+      dmg *= hit.mult;
+      if (a.state === 'stagger') dmg *= 1.3;
+      const dealt = a.takeDamage(dmg, 'physical', p, { type: weaponType(w), armorScale: cls === 'blunt' && p.has('crush') ? 0.5 : 1, resistScale: this.enchanted(w) ? 0.5 : 1 });
+      a.takePoise(poise * hit.mult * (a.state === 'windup' && cls === 'spear' && p.has('keepAtBay') ? 2 : 1));
+      if (full && cls === 'blade' && p.has('openVein') && !hit.glance) a.applyEffect({ effect: 'poison', magnitude: 3, duration: 6, range: 'touch' }, 'bleeding', p);
+      if (i === 0) this.weaponEffects(w, a);
+      if (full && !a.dead) a.push(dir.x, dir.z, 0.5);
+      if (i === 0) G.ui.showHit(a, dealt, hit.crit ? 'crit' : hit.glance ? 'glance' : 'hit');
+    });
+    if (full && cls === 'blunt' && p.has('quake')) for (const a of G.actors.active) if (!a.dead && !a.ally && a.hostile && !struck.includes(a) && a.pos.distanceTo(struck[0].pos) < 3) a.takePoise(poise * 0.7);
+    audio.play(struck[0].creature?.model === 'golem' ? 'hit' : 'hitFlesh', 0.8);
+    p.exercise(cls, 1);
+    p.inCombatTimer = Math.max(p.inCombatTimer, 6);
+  }
+
+  /** Enchanted, or coated for the moment: such weapons bite things that shrug off plain steel. */
+  private enchanted(w: ItemDef | null) { return !!G.player.ps.coating || !!w?.effects?.length; }
+
+  /** On-strike enchantments, and one hit's worth of whatever the weapon is coated with. */
+  private weaponEffects(w: ItemDef | null, a: Combatant) {
+    const p = G.player, coat = p.ps.coating;
+    const harmful = w?.effects?.filter((e) => EFFECT_BY_ID[e.effect].harmful) ?? [];
+    if (harmful.length) a.applyEffects(harmful, w!.id, p);
+    if (!coat) return;
+    a.applyEffects(coat.effects, 'coating', p);
+    if (--coat.hits <= 0) { p.ps.coating = null; G.ui.message(`The ${coat.name} on your weapon is spent.`); }
+  }
+
+  /** Living, non-allied actors within reach in front of the player, nearest first. */
+  private inFront(reach: number): Actor[] {
+    const dir = G.lookDir(), eye = G.camera.position, flat = Math.hypot(dir.x, dir.z) || 1;
+    const found: { a: Actor; d: number }[] = [];
     for (const a of G.actors.active) {
       if (a.dead || a.ally) continue;
-      const to = a.pos.clone().setY(a.pos.y + a.height * 0.5).sub(eye);
-      const hd = Math.hypot(to.x, to.z);
-      if (hd > reach + a.radius + 0.4) continue;
-      const vy = Math.abs(a.pos.y + (a.crig?.hover ?? 0) + 0.9 - eye.y);
-      if (vy > 2.2) continue;
-      const dot = (to.x * dir.x + to.z * dir.z) / (hd * Math.hypot(dir.x, dir.z) || 1);
-      if (dot < 0.55 && hd > 0.8) continue;
-      if (hd < bestD) { bestD = hd; best = a; }
+      const x = a.pos.x - eye.x, z = a.pos.z - eye.z, d = Math.hypot(x, z);
+      if (d > reach + a.radius + 0.4) continue;
+      if (Math.abs(a.pos.y + (a.crig?.hover ?? 0) + 0.9 - eye.y) > 2.2) continue;
+      if (d > 0.8 && (x * dir.x + z * dir.z) / (d * flat) < 0.55) continue;
+      found.push({ a, d });
     }
-    if (!best) return;
-    const skillId = (wd ? wd.class : 'blunt') as SkillId;
-    const base = wd ? randRange(wd.damage[0], wd.damage[1]) : randRange(1, 3);
-    let dmg = base * (0.55 + 0.6 * charge) * (0.6 + p.skill(skillId) / 100) * (0.8 + p.attr('strength') / 200) * (0.75 + 0.25 * p.stamina / p.maxStamina);
-    const unaware = best.target !== p;
-    if (p.sneaking && unaware) { dmg *= wd?.model === 'dagger' ? 3 : 2; G.ui.message('Sneak attack!'); p.exercise('sneak', 1.5); }
-    // NPCs and creatures can block too (shield-carrying NPCs)
-    if (best.blocking && best.facingDot(p.pos) > 0.3) { dmg *= 0.4; audio.play('block'); }
-    const dealt = best.takeDamage(dmg, 'physical', p);
-    audio.play(best.kind === 'creature' && best.creature?.model === 'golem' ? 'hit' : 'hitFlesh', 0.8);
-    p.exercise(skillId, 1);
-    // weapon enchantments (on-strike effects): items whose effects are harmful
-    if (w?.effects?.some((e) => EFFECT_BY_ID[e.effect].harmful)) best.applyEffects(w.effects.filter((e) => EFFECT_BY_ID[e.effect].harmful), w.id, p);
-    if (charge > 0.85) { best.pos.addScaledVector(new THREE.Vector3(dir.x, 0, dir.z).normalize(), 0.5); }
-    G.ui.showTarget(best);
-    void dealt;
+    return found.sort((m, n) => m.d - n.d).map((f) => f.a);
+  }
+
+  /** What gets through the player's shield or raised guard: 1 = everything. */
+  private guard(from: THREE.Vector3, dmg: number, ranged: boolean): number {
+    const p = G.player;
+    const shield = p.ps.equipped.shield ? itemDef(p.ps.equipped.shield, G.state)?.shield : null;
+    if (G.playerFacing(from) < 0.35 || (ranged && !shield)) return 1;
+    const raised = p.blocking;
+    if (!raised && Math.random() * 100 >= p.shieldChance()) return 1;
+    let stops = Math.min(0.92, (shield ? 0.45 + shield.rating * 0.012 : 0.25) + p.skill('block') * 0.003);
+    const cost = (3 + dmg * 0.6) * (1 - p.skill('block') * 0.005) * (raised && p.has('shieldWall') ? 0.6 : 1);
+    if (p.stamina < cost) stops *= 0.4; // too tired to hold it
+    p.spendStamina(cost);
+    p.exercise('block', 1);
+    audio.play('block');
+    G.particles.burst(G.camera.position.clone().add(G.lookDir().multiplyScalar(0.8)), 0xffe0a0, 8, 2);
+    return ranged && p.has('turnAside') ? 0 : 1 - stops;
   }
 
   /** An actor's melee strike lands on its target. */
   actorMelee(a: Actor, t: Combatant, dmg: number) {
     const p = G.player;
-    if (t === p) {
-      if (p.blocking && a.facingDot(p.pos) > 0 && G.playerFacing(a.pos) > 0.35) {
-        const shield = p.ps.equipped.shield ? itemDef(p.ps.equipped.shield, G.state) : null;
-        const chance = (shield ? 35 : 15) + p.skill('block') * 0.6 + p.attr('agility') * 0.1 + p.attr('luck') * 0.05;
-        if (Math.random() * 100 < chance && p.stamina > 5) {
-          dmg *= shield ? 0.12 : 0.45;
-          p.stamina = Math.max(0, p.stamina - 6);
-          p.exercise('block', 1);
-          audio.play('block');
-          G.particles.burst(G.camera.position.clone().add(G.lookDir().multiplyScalar(0.8)), 0xffe0a0, 8, 2);
-        }
-      }
-      if (dmg > 0) { p.takeDamage(dmg, 'physical', a); audio.play('hit', 0.6); }
-      if (a.creature?.dream) p.changeLucidity(-2 - a.level * 0.3);
-      if (a.phantom) p.changeLucidity(-4);
-      return;
-    }
-    t.takeDamage(dmg, 'physical', a);
-    audio.play('hitFlesh', 0.4);
+    const hit = this.roll(a.attackRating('blade'), t, 4);
+    dmg *= hit.crit ? 1.5 : hit.mult;
+    if (t !== p) { t.takeDamage(dmg, 'physical', a); audio.play('hitFlesh', 0.4); return; }
+    if (a.phantom) { p.changeLucidity(-4); return; }
+    if (hit.glance) { audio.play('swing', 0.4, 1.4); if (p.armorClass() === 'light' && p.has('slipAway')) p.restoreStamina(10); }
+    const through = this.guard(a.pos, dmg, false);
+    dmg *= through;
+    p.takeDamage(dmg, 'physical', a);
+    audio.play('hit', hit.glance ? 0.3 : 0.6);
+    if (a.creature?.dream) p.changeLucidity(-(2 + a.level * 0.3) * through * Math.min(1, hit.mult)); // a turned blow disturbs the mind less too
   }
 
-  fireArrow(owner: Combatant, from: THREE.Vector3, dir: THREE.Vector3, damage: number, speed: number, ammo?: string) {
+  fireArrow(owner: Combatant, from: THREE.Vector3, dir: THREE.Vector3, damage: number, speed: number, ammo?: string, pierce = false) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.7), new THREE.MeshLambertMaterial({ color: 0xc8b8a0 }));
     mesh.position.copy(from);
     this.group.add(mesh);
-    this.projectiles.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(speed), gravity: 6, owner, life: 4, damage, ammo, color: 0xc8b8a0, cell: owner.isPlayer ? G.player.cellId : owner.cell });
+    this.projectiles.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(speed), gravity: 6, owner, life: 4, damage, ammo, pierce, color: 0xc8b8a0, cell: owner.isPlayer ? G.player.cellId : owner.cell });
     if (!owner.isPlayer) audio.play('bow', 0.4);
   }
 
-  castProjectile(owner: Combatant, spell: SpellDef, from: THREE.Vector3, dir: THREE.Vector3) {
+  castProjectile(owner: Combatant, spell: SpellDef, from: THREE.Vector3, dir: THREE.Vector3, scale = 1) {
     const eff = spell.effects.find((e) => e.range === 'target') ?? spell.effects[0];
     const color = eff ? EFFECT_BY_ID[eff.effect].color : 0xffffff;
     const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18, 0), new THREE.MeshBasicMaterial({ color }));
@@ -153,7 +210,7 @@ export class Combat {
     const light = new THREE.PointLight(color, 10, 9, 1.3);
     mesh.add(light);
     this.group.add(mesh);
-    this.projectiles.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(22), gravity: 0, owner, life: 3, spell, light, color, cell: owner.isPlayer ? G.player.cellId : owner.cell });
+    this.projectiles.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(22), gravity: 0, owner, life: 3, spell, scale, light, color, cell: owner.isPlayer ? G.player.cellId : owner.cell });
     audio.play('cast', 0.5, owner.isPlayer ? 1 : 0.7);
   }
 
@@ -161,6 +218,7 @@ export class Combat {
     const cellId = G.player.cellId;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
+      if (!pr) continue;
       pr.life -= dt;
       if (pr.cell !== cellId) { this.removeAt(i); continue; }
       pr.vel.y -= pr.gravity * dt;
@@ -173,7 +231,7 @@ export class Combat {
       let hit: Combatant | null = null;
       const targets: Combatant[] = [...G.actors.active.filter((a) => !a.dead), G.player];
       for (const t of targets) {
-        if (t === pr.owner || t.dead) continue;
+        if (t === pr.owner || t === pr.passed || t.dead) continue;
         const ownerFriendly = pr.owner.isPlayer || (pr.owner as Actor).ally;
         if (ownerFriendly && (t.isPlayer || (t as Actor).ally)) continue;
         const hover = (t as Actor).crig?.hover ?? 0;
@@ -190,7 +248,7 @@ export class Combat {
       const hitWorld = pr.pos.y <= ground || blocked || (!cell.interior && pr.pos.y < 0 && pr.spell !== undefined) || (cell.interior && pr.pos.y > (cell.def?.height ?? 5));
       if (hit || hitWorld || pr.life <= 0) {
         this.impact(pr, hit);
-        this.removeAt(i);
+        if (hit && pr.pierce && !hitWorld) { pr.pierce = false; pr.passed = hit; } else this.removeAt(i);
       }
     }
   }
@@ -206,14 +264,22 @@ export class Combat {
       const friendlyOwner = pr.owner.isPlayer || (pr.owner as Actor).ally;
       if (area > 0) for (const t of [...G.actors.active, G.player]) if (!t.dead && !victims.includes(t) && t.pos.distanceTo(pr.pos) < area + 1 && !(friendlyOwner && (t.isPlayer || (t as Actor).ally))) victims.push(t);
       for (const v of victims) {
-        v.applyEffects(targetEffects, pr.spell.id, pr.owner, pr.owner.isPlayer ? 1 : 1);
+        const scale = (pr.scale ?? 1) * (v === G.player && v === hit ? this.guard(pr.pos.clone().sub(pr.vel), 12, true) : 1);
+        for (const e of targetEffects) v.applyEffect(e, pr.spell.id, pr.owner, pr.owner.isPlayer ? G.magic.scaleFor(e, scale) : scale);
         if (pr.owner.isPlayer && v !== G.player) { G.ui.showTarget(v as Actor); if (targetEffects.some((e) => EFFECT_BY_ID[e.effect].harmful)) (v as Actor).provoke?.(pr.owner); }
       }
     } else if (pr.damage !== undefined) {
       if (hit) {
-        hit.takeDamage(pr.damage, 'physical', pr.owner);
+        const p = G.player, mine = pr.owner.isPlayer;
+        const unaware = mine && p.sneaking && (hit as Actor).target !== p;
+        const roll = unaware ? { mult: 2 * (p.has('openThroat') ? 1.5 : 1), glance: false, crit: false } : this.roll(pr.owner.attackRating('marksman'), hit, mine ? p.critChance('marksman') : 4);
+        let dmg = pr.damage * roll.mult;
+        if (hit === p) dmg *= this.guard(pr.pos.clone().sub(pr.vel), dmg, true);
+        const dealt = hit.takeDamage(dmg, 'physical', pr.owner, { type: 'pierce', resistScale: mine && this.enchanted(p.weaponDef()) ? 0.5 : 1 });
+        if (unaware) { G.ui.message('Sneak attack!'); p.exercise('sneak', 1.5); }
+        if (mine) { this.weaponEffects(p.weaponDef(), hit); (hit as Actor).takePoise(6 * roll.mult); G.ui.showHit(hit as Actor, dealt, roll.crit ? 'crit' : roll.glance ? 'glance' : 'hit'); p.inCombatTimer = Math.max(p.inCombatTimer, 6); }
         audio.play('arrowHit', 0.7);
-        if (pr.owner.isPlayer) { G.player.exercise('marksman', 1); G.ui.showTarget(hit as Actor); }
+        if (pr.owner.isPlayer) { G.player.exercise('marksman', 1); }
         else if (hit.isPlayer) audio.play('hit', 0.5);
       } else {
         audio.play('arrowHit', 0.3);
@@ -225,6 +291,7 @@ export class Combat {
 
   private removeAt(i: number) {
     const pr = this.projectiles[i];
+    if (!pr) return; // its impact ended the fight and cleared the list
     this.group.remove(pr.mesh);
     if (pr.mesh instanceof THREE.Mesh) { pr.mesh.geometry.dispose(); }
     this.projectiles.splice(i, 1);
