@@ -83,6 +83,8 @@ export function mainMenu(ui: UI): Screen {
   const body = h('div', { class: 'menu-body' },
     h('div', { class: 'logo' }, 'UNWAKING'),
     h('div', { class: 'tagline' }, 'An island is only a god that has not finished dying.'),
+    // phones and tablets: there are no touch controls
+    matchMedia('(any-pointer: fine)').matches ? null : h('div', { class: 'menu-note' }, 'Unwaking needs a keyboard and mouse, or a game controller.'),
     h('div', { class: 'menu-buttons' },
       latest ? btn(`Continue — ${latest.name}, level ${latest.level}`, () => { audio.init(); g.load(latest.slot); }) : null,
       btn('New Game', () => { audio.init(); ui.openCreation(); }),
@@ -737,7 +739,7 @@ export function pauseScreen(ui: UI): Screen {
     btn('Load game', () => ui.push(loadScreen(ui))),
     btn('Settings', () => ui.push(settingsScreen(ui))),
     btn('Controls', () => ui.push(controlsScreen(ui))),
-    btn('Quit to main menu', () => { g.save('auto'); ui.closeAll(); g.quitToMenu(); }),
+    btn('Quit to main menu', () => { if (!g.save('auto')) return; ui.closeAll(); g.quitToMenu(); }),
   );
   return win('pause', 'Paused', body, ui);
 }
@@ -904,7 +906,7 @@ export function creditsScreen(ui: UI, title: string, text: string): Screen {
     h('div', { class: 'credits-made' }, 'UNWAKING — made with Three.js. Every model, sound and word was generated for this game.'),
     h('div', { class: 'menu-buttons' },
       btn('Keep exploring Vhal', () => ui.pop('credits'), 'primary'),
-      btn('Return to the main menu', () => { g.save('auto'); ui.closeAll(); g.quitToMenu(); })),
+      btn('Return to the main menu', () => { if (!g.save('auto')) return; ui.closeAll(); g.quitToMenu(); })),
   );
   return { name: 'credits', el: h('div', { class: 'overlay credits-overlay' }, body), modal: true };
 }

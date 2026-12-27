@@ -1,4 +1,5 @@
 /** Save slots in localStorage. A save is the whole WorldState as JSON (see State.ts). */
+import { storage } from '../engine/storage';
 import type { WorldState } from './State';
 
 const PREFIX = 'unwaking_save_';
@@ -7,15 +8,16 @@ export const SAVE_VERSION = 3;
 export interface SaveMeta { slot: string; name: string; level: number; cell: string; time: number; saved: number }
 
 export class SaveSystem {
-  save(slot: string, state: WorldState) {
+  /** Returns false when the browser has no room for the save. The slot's earlier save is then still there. */
+  save(slot: string, state: WorldState): boolean {
     const data = JSON.stringify(state);
-    localStorage.setItem(PREFIX + slot, data);
+    if (!storage.set(PREFIX + slot, data)) return false;
     const meta: SaveMeta = { slot, name: state.player.name, level: state.player.level, cell: state.player.cell, time: state.time, saved: Date.now() };
-    localStorage.setItem(PREFIX + slot + '_meta', JSON.stringify(meta));
+    return storage.set(PREFIX + slot + '_meta', JSON.stringify(meta));
   }
 
   load(slot: string): WorldState | null {
-    const raw = localStorage.getItem(PREFIX + slot);
+    const raw = storage.get(PREFIX + slot);
     if (!raw) return null;
     try {
       const st = JSON.parse(raw) as WorldState;
@@ -28,16 +30,15 @@ export class SaveSystem {
 
   list(): SaveMeta[] {
     const out: SaveMeta[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i)!;
+    for (const k of storage.keys()) {
       if (k.startsWith(PREFIX) && k.endsWith('_meta')) {
-        try { out.push(JSON.parse(localStorage.getItem(k)!)); } catch { /* ignore */ }
+        try { out.push(JSON.parse(storage.get(k)!)); } catch { /* ignore */ }
       }
     }
     return out.sort((a, b) => b.saved - a.saved);
   }
 
-  remove(slot: string) { localStorage.removeItem(PREFIX + slot); localStorage.removeItem(PREFIX + slot + '_meta'); }
+  remove(slot: string) { storage.remove(PREFIX + slot); storage.remove(PREFIX + slot + '_meta'); }
   latest(): SaveMeta | null { return this.list()[0] ?? null; }
 }
 

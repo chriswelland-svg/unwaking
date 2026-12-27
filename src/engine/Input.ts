@@ -6,9 +6,10 @@ export type ActionName =
   | 'interact' | 'ready' | 'cast' | 'inventory' | 'journal' | 'map' | 'stats' | 'spells' | 'rest'
   | 'quicksave' | 'quickload' | 'menu' | 'toggleRun';
 
+/** Control is left unbound: Ctrl+W, sneaking forward, would close the browser tab. */
 export const DEFAULT_BINDINGS: Record<ActionName, string[]> = {
   forward: ['KeyW', 'ArrowUp'], back: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
-  jump: ['Space'], run: ['ShiftLeft', 'ShiftRight'], sneak: ['KeyC', 'ControlLeft'], autorun: ['KeyQ'], toggleRun: ['CapsLock'],
+  jump: ['Space'], run: ['ShiftLeft', 'ShiftRight'], sneak: ['KeyC'], autorun: ['KeyQ'], toggleRun: ['CapsLock'],
   interact: ['KeyE'], ready: ['KeyF'], cast: ['KeyR'],
   inventory: ['Tab', 'KeyI'], journal: ['KeyJ'], map: ['KeyM'], stats: ['KeyK'], spells: ['KeyP'], rest: ['KeyT'],
   quicksave: ['F5'], quickload: ['F9'], menu: ['Escape'],
@@ -46,7 +47,7 @@ export class Input {
   mouse = { dx: 0, dy: 0, wheel: 0, buttons: new Set<number>(), pressedButtons: new Set<number>(), releasedButtons: new Set<number>() };
   locked = false;
   bindings = DEFAULT_BINDINGS;
-  /** Keys that should not reach the browser (Tab, F5...). */
+  /** Keys that should not reach the browser (Tab, F5...). F11 and F12 still do, for full screen and the console. */
   private swallow = new Set(['Tab', 'F5', 'F9', 'Space', 'CapsLock']);
   onLockChange?: (locked: boolean) => void;
 
@@ -54,7 +55,7 @@ export class Input {
     window.addEventListener('keydown', (e) => {
       this.setDevice('keys');
       if (isTyping(e)) return;
-      if (this.swallow.has(e.code) || (e.code.startsWith('F') && e.code.length <= 3)) e.preventDefault();
+      if (this.swallow.has(e.code) || /^F([1-9]|10)$/.test(e.code)) e.preventDefault();
       if (!this.down.has(e.code)) this.pressed.add(e.code);
       this.down.add(e.code);
     });
