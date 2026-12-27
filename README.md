@@ -78,7 +78,7 @@ This produces a static build in `dist/` that you can host anywhere or wrap with 
 
 ## Trailer
 
-Main menu → **Watch the trailer** plays a 130-second in-engine cinematic with a generated soundtrack. To render it to a file
+Main menu → **Watch the trailer** plays a three-minute in-engine cinematic with a generated soundtrack. To render it to a file
 while the dev server runs, open the console and run `await game.recordTrailer()`. It saves `trailer/unwaking-trailer.mp4`.
 
 ## Controls

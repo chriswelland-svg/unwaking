@@ -71,8 +71,11 @@ export class Weather implements WeatherLevels {
   /** How far creatures and people can see, as a share of a clear day. */
   get sight() { return 1 - 0.4 * this.fog - 0.2 * this.rain * (1 - this.fog); }
 
-  /** No weather at all: the trailer and the menu backdrop. */
+  /** No weather at all, as behind the menu. */
   clear() { this.rain = this.fog = this.spores = this.haze = 0; this.show(false); }
+
+  /** One kind at full strength, whatever the hour and place: for the trailer. */
+  set(kind: WeatherKind) { this.clear(); if (kind !== 'clear') { this[kind] = 1; this.show(true); } }
 
   /** Start of a session: do not announce weather the player is loading back into. */
   reset() { this.told = null; this.quiet = 0; }

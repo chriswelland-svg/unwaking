@@ -435,7 +435,8 @@ export class Game {
   private updateWeather(dt: number) {
     const w = this.world.weather, cell = this.currentCell, p = this.player;
     const out = cell.interior ? this.world.outsideOf(cell.id)?.pos : [p.pos.x, p.pos.z];
-    if (this.trailerActive || !out) w.clear(); // the trailer is always shot in fair weather
+    if (this.trailerActive) w.set(this.trailer.weather); // each shot of the trailer brings its own
+    else if (!out) w.clear();
     else {
       w.update(this.state.time, this.state.created, this.world.terrain.regionWeights(out[0], out[1]), this.state.vars);
       w.show(!cell.interior);
