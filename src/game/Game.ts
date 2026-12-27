@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { Input } from '../engine/Input';
 import { audio } from '../engine/Audio';
+import { storage } from '../engine/storage';
 import { clamp, lerpColor } from '../engine/math';
 import { Pipeline } from '../render/pipeline';
 import { ENV } from '../render/env';
@@ -91,7 +92,7 @@ export class Game {
 
   constructor(container: HTMLElement) {
     setGame(this);
-    const saved = JSON.parse(localStorage.getItem('unwaking_settings') ?? '{}');
+    const saved = JSON.parse(storage.get('unwaking_settings') ?? '{}');
     if (!saved.quality) delete saved.renderScale; // from the old low-resolution look
     this.settings = { ...DEFAULT_SETTINGS, ...saved };
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -127,7 +128,7 @@ export class Game {
     this.camera.fov = this.settings.fov;
     audio.setVolume(this.settings.volume);
     this.resize();
-    localStorage.setItem('unwaking_settings', JSON.stringify(this.settings));
+    storage.set('unwaking_settings', JSON.stringify(this.settings));
   }
 
   private autoQuality: Quality = 'high';
@@ -223,11 +224,14 @@ export class Game {
     this.ui.openMainMenu();
   }
 
-  save(slot: string) {
+  /** Returns false, and tells the player, when the save could not be written. */
+  save(slot: string): boolean {
     this.player.writeBack();
     this.actors.writeBack();
-    this.saves.save(slot, this.state);
+    if (!this.saves.save(slot, this.state)) { this.ui.message('Not saved: this browser has no storage left for the game.'); return false; }
     this.ui.message(slot === 'quick' ? 'Quicksaved.' : slot === 'auto' ? 'Autosaved.' : 'Game saved.');
+    if (!storage.lasting) this.ui.message('This browser blocks storage, so saves are lost when you close the page.');
+    return true;
   }
   load(slot: string) {
     const st = this.saves.load(slot);

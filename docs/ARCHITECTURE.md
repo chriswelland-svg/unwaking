@@ -9,6 +9,7 @@ src/
   engine/
     math.ts               seeded RNG, simplex noise, helpers
     Input.ts              keyboard/mouse/controller, pointer lock, per-frame edges, bindings, device in use
+    storage.ts            browser storage that survives being blocked or full
     Gamepad.ts            one controller: dead zones, triggers, button names, rumble
     Audio.ts              WebAudio synthesised SFX + regional ambience beds
   world/

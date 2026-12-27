@@ -4,10 +4,12 @@ A first-person, open-world, alien-fantasy RPG in the tradition of Morrowind and 
 Laughless Saint*. The island of Vhal is the corpse of a fallen god; its heart still beats once a day.
 You are a convict ("Tithe") washed ashore, and the only person on the island who does not dream.
 
+**[Play it in your browser](https://chriswelland-svg.github.io/unwaking/)** (desktop, with a keyboard and mouse or a controller)
+
 **[Watch the trailer](https://github.com/chriswelland-svg/unwaking/releases/download/v0.3.0/unwaking-trailer.mp4)** (100 seconds, 25 MB MP4)
 
 The world is drawn in ink and parchment, like an illustrated old book. Everything is generated in code: there are
-no image or model files. The linked trailer still shows the older look; the in-game one is current.
+no image or model files in the game. The linked trailer still shows the older look; the in-game one is current.
 
 ## Run it
 
@@ -21,6 +23,9 @@ Open http://localhost:5173. Click the game to capture the mouse.
 npm run build
 ```
 This produces a static build in `dist/` that you can host anywhere or wrap with Electron/Tauri.
+
+Every push to `main` publishes the web version to GitHub Pages (`.github/workflows/pages.yml`). Saves live in each player's
+own browser, so they do not move between browsers or computers.
 
 ## What's in v1 (Act I)
 
