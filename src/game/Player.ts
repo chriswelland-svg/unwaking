@@ -294,6 +294,7 @@ export class Player extends Combatant {
     this.inCombatTimer = 6;
     this.shake = Math.min(1, this.shake + amount / 25);
     G.ui.flashDamage();
+    G.rumble(0.25 + amount / 30, 0.4, 160);
     if (amount > 1) audio.play('hurt', 0.7);
     if (source && (source as Actor).creature?.dream) this.changeLucidity(-amount * 0.25);
     // armour training
@@ -339,7 +340,7 @@ export class Player extends Combatant {
     if (this.sneaking) f *= 0.3 + 0.7 * (1 - this.skill('sneak') / 120);
     if (observer.facingDot(this.pos) < 0) f *= 0.6;
     const light = G.world.sky.daylight;
-    if (!G.currentCell.interior) f *= 0.6 + 0.4 * light;
+    if (!G.currentCell.interior) f *= (0.6 + 0.4 * light) * G.world.weather.sight;
     return f;
   }
 
@@ -363,6 +364,10 @@ export class Player extends Combatant {
       const sens = G.settings.mouseSensitivity * 0.0022;
       this.yaw -= input.mouse.dx * sens;
       ps.pitch = clamp(ps.pitch - input.mouse.dy * sens * (G.settings.invertY ? -1 : 1), -1.5, 1.5);
+      // the bow turns slowly on a stick, so a shot can be lined up
+      const turn = input.look(dt), k = G.settings.padSensitivity * (this.charging && this.weaponDef()?.weapon?.class === 'bow' ? 0.5 : 1);
+      this.yaw -= turn.yaw * k;
+      ps.pitch = clamp(ps.pitch - turn.pitch * k * (G.settings.invertY ? -1 : 1), -1.5, 1.5);
       this.yaw = wrapAngle(this.yaw);
     }
 
@@ -376,9 +381,12 @@ export class Player extends Combatant {
       if (input.isDown('back')) { fz += 1; this.autorun = false; }
       if (input.isDown('left')) fx -= 1;
       if (input.isDown('right')) fx += 1;
+      const s = input.pad.left;
+      if (s.y > 0.3) this.autorun = false;
+      fx += s.x; fz += s.y;
     }
     const moving = fx !== 0 || fz !== 0;
-    const len = Math.hypot(fx, fz) || 1;
+    const len = Math.hypot(fx, fz) || 1, tilt = Math.min(1, len); // a stick held half way walks at half speed
     fx /= len; fz /= len;
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = fx * cos + fz * sin, wz = -fx * sin + fz * cos;
@@ -395,6 +403,7 @@ export class Player extends Combatant {
     if (this.blocking) speed *= 0.6;
     else if (this.charging && !(this.has('steadyDraw') && this.weaponDef()?.weapon?.class === 'bow')) speed *= 0.75;
     if (this.chill > 0) speed *= 0.65;
+    if (moving) speed *= tilt;
     if (encRatio > 1) { speed = 0; if (moving && controls && Math.random() < dt) G.ui.message('You are carrying too much to move.'); }
     else speed *= 1 - encRatio * 0.35;
 
@@ -408,9 +417,10 @@ export class Player extends Combatant {
 
     if (this.swimming) {
       speed = 2.0 * (1 + this.effectMag('swiftSwim') / 100) * (1 + this.skill('athletics') / 200);
+      if (moving) speed *= tilt;
       if (encRatio > 1) speed = 0;
     }
-    if (levitating) speed = Math.max(speed, 4);
+    if (levitating) speed = Math.max(speed, 4 * tilt);
 
     // horizontal velocity (snappy, a bit of inertia in the air)
     const accel = this.onGround || this.swimming || levitating ? 14 : 3;
@@ -576,7 +586,7 @@ export class Player extends Combatant {
     let drain = 0; // per real second
     if (!cell.interior) {
       const reg = G.world.terrain.regionAt(this.pos.x, this.pos.z);
-      drain += (reg.dreamrot ?? 0) * 0.5;
+      drain += (reg.dreamrot ?? 0) * 0.5 * (1 + 0.35 * G.world.weather.haze);
       if (hour >= 22 || hour < 4) drain += 0.02;
     } else drain += cell.dreamrot * 0.5;
     drain *= 1 - this.attr('willpower') / 260;

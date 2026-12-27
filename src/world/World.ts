@@ -8,6 +8,7 @@ import { CollisionWorld } from './Collision';
 import { Terrain } from './Terrain';
 import { Sky } from './Sky';
 import type { SurfaceName } from '../render/materials';
+import { Weather } from './Weather';
 import { GrassField, heightTexture, seaMesh, terrainMaterial } from './Ground';
 import {
   GRASS_TINT, VC_BASIC, VC_MAT, buildingModel, containerModel, dockMesh, furnitureModel, itemPickupMesh, merge, part, M, propGeometry, ribGeometry, continuous, gradient, tube, boulderGeo, roomShell, signpost, solid,
@@ -80,6 +81,7 @@ export class World {
   grass: GrassField;
   exterior: Cell;
   private cells = new Map<string, Cell>();
+  weather: Weather;
   private doorOutside = new Map<string, { pos: [number, number]; yaw: number }>();
   campfires: THREE.Object3D[] = [];
   private scatter: THREE.InstancedMesh[] = [];
@@ -87,6 +89,7 @@ export class World {
   constructor() {
     this.terrain = new Terrain();
     const height = heightTexture(this.terrain);
+    this.weather = new Weather(height);
     this.terrain.mesh.material = terrainMaterial(this.terrain.splatTexture());
     this.terrain.mesh.receiveShadow = true;
     this.water = seaMesh(height);
@@ -349,6 +352,7 @@ export class World {
 
   setQuality(grass: number, shadow: number) {
     this.grass.setDensity(grass);
+    this.weather.setDensity(grass);
     const s = this.sky.sun.shadow;
     if (s.mapSize.x !== shadow) { s.mapSize.set(shadow, shadow); s.map?.dispose(); s.map = null; }
   }

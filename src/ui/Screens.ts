@@ -18,6 +18,7 @@ import { weaponType } from '../game/Combat';
 import { PERKS } from '../data/perks';
 import { canTakePerk, perkPoints } from '../game/Stats';
 import { checkAll, run } from '../game/Script';
+import type { PadButton } from '../engine/Gamepad';
 
 // ───────────────────────── helpers ─────────────────────────
 function win(name: string, title: string, body: HTMLElement, ui: UI, opts: { cls?: string; closable?: boolean; modal?: boolean; onClose?: () => void } = {}): Screen {
@@ -217,7 +218,7 @@ export function inventoryScreen(ui: UI): Screen {
       bar(w > cap ? 'hp' : 'enc', w, cap, `Weight ${Math.round(w)}/${cap}`),
       h('div', { class: 'kv' }, h('span', null, 'Armour rating'), h('b', null, Math.round(p.armorRating()))),
       h('div', { class: 'kv' }, h('span', null, 'Tooth-coins'), h('b', null, ps.gold)),
-      h('div', { class: 'hint' }, 'Click: use / equip / coat weapon · Point and press 1-6: quick key · Right-click: drop one · Shift+right-click: drop all'),
+      h('div', { class: 'hint keys-only' }, 'Click: use / equip / coat weapon · Point and press 1-6: quick key · Right-click: drop one · Shift+right-click: drop all'),
     );
     body.append(left, h('div', { class: 'inv-mid' }, tabs, h('div', { class: 'list-head' }, h('span', null, ''), h('span', null, 'Item'), h('span', null, 'Wt'), h('span', null, 'Val')), list), right);
   };
@@ -398,7 +399,7 @@ export function spellsScreen(ui: UI): Screen {
       h('div', { class: 'spell-lists' }, group('Powers', 'power'), group('Spells', 'spell'), group('Abilities', 'ability')),
       h('div', { class: 'active-effects' }, h('h4', null, 'Active effects'),
         p.effects.length ? p.effects.map((e) => h('div', { class: 'kv' }, h('span', null, effectText({ effect: e.effect, magnitude: e.magnitude, duration: 0, range: 'self', attribute: e.attribute, skill: e.skill }).replace(/ on Self$/, '').replace(' (constant)', '')), h('b', null, e.remaining === Infinity ? '∞' : `${Math.ceil(e.remaining)}s`))) : h('div', { class: 'empty' }, 'None')),
-      h('div', { class: 'hint' }, 'Click a spell to ready it, then press R to cast. Point at one and press 1-6 to give it a quick key.'),
+      h('div', { class: 'hint keys-only' }, 'Click a spell to ready it, then press R to cast. Point at one and press 1-6 to give it a quick key.'),
     );
   };
   render();
@@ -646,7 +647,7 @@ export function levelUpScreen(ui: UI): Screen {
     const ps = g.state.player;
     body.append(
       h('p', { class: 'level-text' }, `You dream of what you have done, and wake as something more. Level ${ps.level + 1}.`),
-      h('p', { class: 'hint' }, 'Choose three attributes to raise. Practising their skills raises them further. You also gain a perk to choose on the character sheet (K).'),
+      h('p', { class: 'hint' }, 'Choose three attributes to raise. Practising their skills raises them further. You also gain a perk to choose on the character sheet.'),
       h('div', { class: 'attr-pick' }, ATTRIBUTES.map((a) => {
         const mult = a.id === 'luck' ? 2 : attrMultiplier(ps.attrUps[a.id] ?? 0);
         const on = chosen.includes(a.id);
@@ -731,6 +732,7 @@ export function pauseScreen(ui: UI): Screen {
   const g = ui.game;
   const body = h('div', { class: 'menu-buttons' },
     btn('Resume', () => ui.pop('pause'), 'primary'),
+    btn('Rest', () => { ui.pop('pause'); ui.open('rest'); }),
     btn('Save game', () => ui.push(saveScreen(ui))),
     btn('Load game', () => ui.push(loadScreen(ui))),
     btn('Settings', () => ui.push(settingsScreen(ui))),
@@ -767,24 +769,29 @@ const QUALITY_CHOICES: [string, string][] = [['auto', 'Automatic'], ['high', 'Hi
 
 export function settingsScreen(ui: UI): Screen {
   const g = ui.game, s = g.settings;
-  const slider = (label: string, key: 'mouseSensitivity' | 'renderScale' | 'fov' | 'volume' | 'viewDistance', min: number, max: number, step: number) => {
+  const slider = (label: string, key: 'mouseSensitivity' | 'padSensitivity' | 'renderScale' | 'fov' | 'volume' | 'viewDistance', min: number, max: number, step: number) => {
     const val = h('b', null, String(s[key]));
     const inp = h('input', { type: 'range', min, max, step, value: s[key], class: 'slider' }) as HTMLInputElement;
     inp.addEventListener('input', () => { s[key] = Number(inp.value); val.textContent = inp.value; g.applySettings(); });
     return h('div', { class: 'setting' }, h('span', null, label), inp, val);
   };
-  const inv = h('input', { type: 'checkbox', checked: s.invertY }) as HTMLInputElement;
-  inv.addEventListener('change', () => { s.invertY = inv.checked; g.applySettings(); });
+  const tick = (label: string, key: 'invertY' | 'vibration', after?: () => void) => {
+    const box = h('input', { type: 'checkbox', checked: s[key] }) as HTMLInputElement;
+    box.addEventListener('change', () => { s[key] = box.checked; g.applySettings(); after?.(); });
+    return h('label', { class: 'setting' }, h('span', null, label), box);
+  };
   const quality = h('select', null, QUALITY_CHOICES.map(([id, label]) => h('option', { value: id, selected: s.quality === id }, label))) as HTMLSelectElement;
   quality.addEventListener('change', () => { s.quality = quality.value as typeof s.quality; g.applySettings(); });
   const body = h('div', { class: 'settings' },
     slider('Mouse sensitivity', 'mouseSensitivity', 0.2, 3, 0.1),
+    slider('Controller look speed', 'padSensitivity', 0.3, 2.5, 0.1),
     slider('Field of view', 'fov', 55, 100, 1),
     h('label', { class: 'setting' }, h('span', null, 'Graphics quality'), quality),
     slider('Sharpness (lower is faster)', 'renderScale', 0.5, 1.5, 0.05),
     slider('View distance', 'viewDistance', 0.5, 2, 0.1),
     slider('Volume', 'volume', 0, 1, 0.05),
-    h('label', { class: 'setting' }, h('span', null, 'Invert mouse Y'), inv),
+    tick('Invert looking up and down', 'invertY'),
+    tick('Controller vibration', 'vibration', () => g.rumble(0.6, 0.6, 200)),
   );
   return win('settings', 'Settings', body, ui);
 }
@@ -795,7 +802,51 @@ export function controlsScreen(ui: UI): Screen {
     ['Left mouse', 'Attack — hold to charge, release to swing / draw a bow'], ['Right mouse', 'Raise your guard'], ['1-6', 'Quick keys (set them in your pack or spellbook)'], ['F', 'Draw / sheathe weapon'], ['R', 'Cast readied spell'], ['E', 'Talk, open, take, harvest'],
     ['Tab / I', 'Pack'], ['J', 'Journal'], ['M', 'Map'], ['K', 'Character'], ['P', 'Spellbook'], ['T', 'Rest'], ['F5 / F9', 'Quicksave / Quickload'], ['Esc', 'Menu'],
   ];
-  return win('controls', 'Controls', h('div', { class: 'controls' }, rows.map(([k, v]) => h('div', { class: 'kv' }, h('span', { class: 'key' }, k), h('span', null, v)))), ui);
+  const pad = ui.game.input.pad, L = (...b: PadButton[]) => b.map((x) => pad.label(x)).join(' ');
+  const padRows: [string, string][] = [
+    ['Left stick', 'Move. Tilt it gently to walk'], ['Right stick', 'Look'], [`Click ${L('l3')}`, 'Sprint until you let the stick go'], [L('y'), 'Jump · rise while levitating'], [L('b'), 'Sneak (toggle)'],
+    [L('rt'), 'Attack. Hold to charge, release to swing or loose an arrow'], [L('lt'), 'Raise your guard'], [L('rb'), 'Cast readied spell'], [L('x'), 'Draw / sheathe weapon'], [L('a'), 'Talk, open, take, harvest'],
+    [L('up', 'right', 'down', 'left'), 'Quick slots 1 to 4'], [`Hold ${L('lb')} + ${L('up', 'right')}`, 'Quick slots 5 and 6'],
+    [L('view'), `Pack. ${L('lb')} and ${L('rb')} turn to the journal, map, character and spellbook`], [L('menu'), 'Menu: rest, save, load, settings'],
+  ];
+  const body = h('div', { class: 'controls' });
+  let which = ui.game.input.device;
+  const render = () => {
+    clear(body).append(
+      h('div', { class: 'tabs' }, ([['keys', 'Keyboard and mouse'], ['pad', 'Controller']] as const).map(([id, label]) => h('button', { class: `tab ${which === id ? 'on' : ''}`, onclick: () => { which = id; render(); } }, label))),
+      ...(which === 'pad' ? padRows : rows).map(([k, v]) => h('div', { class: 'kv' }, h('span', { class: 'key' }, k), h('span', null, v))));
+  };
+  render();
+  return win('controls', 'Controls', body, ui);
+}
+
+/** Writing a name without a keyboard. Fills in the text field it was opened from. */
+export function lettersScreen(ui: UI, field: HTMLInputElement): Screen {
+  let text = field.value;
+  const max = field.maxLength > 0 ? field.maxLength : 32;
+  const line = h('div', { class: 'letters-line' });
+  const keys = h('div', { class: 'letters' });
+  const show = () => {
+    line.textContent = `${text}▏`;
+    const cap = /(^|[\s-])$/.test(text); // names start with capitals
+    for (const k of keys.querySelectorAll<HTMLElement>('.letter')) k.textContent = cap ? k.dataset.key!.toUpperCase() : k.dataset.key!;
+  };
+  const type = (c: string) => { if (text.length < max) text += c; show(); };
+  for (const row of ['qwertyuiop', 'asdfghjkl\'', 'zxcvbnm-']) {
+    keys.append(h('div', { class: 'letters-row' }, row.split('').map((c) => h('button', { class: 'btn letter', 'data-key': c, onclick: (e: MouseEvent) => type((e.currentTarget as HTMLElement).textContent!) }, c))));
+  }
+  keys.append(h('div', { class: 'letters-row' }, btn('Space', () => type(' ')), btn('⌫', () => { text = text.slice(0, -1); show(); }),
+    btn('Done', () => { ui.pop('letters'); field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); }, 'primary')));
+  show();
+  return win('letters', field.placeholder || 'Write', h('div', null, line, keys), ui);
+}
+
+/** Choosing a quick slot without number keys. */
+export function quickSlotScreen(ui: UI, what: string): Screen {
+  const g = ui.game;
+  const name = (s: string | null) => { if (!s) return '—'; const id = s.slice(s.indexOf(':') + 1); return s.startsWith('spell:') ? spellDef(id, g.state)?.name ?? '—' : g.itemName(id); };
+  const body = h('div', { class: 'menu-buttons' }, g.state.player.hotbar.map((s, i) => btn(`${ui.slotName(i)}   ${name(s)}`, () => { ui.pop('quickslot'); ui.setSlot(i, what); }, s === what ? 'primary' : '')));
+  return win('quickslot', `Quick slot for ${name(what)}`, body, ui);
 }
 
 export { invCount };

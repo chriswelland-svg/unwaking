@@ -12,6 +12,8 @@ import { itemDef, spellDef, type InvEntry } from '../game/State';
 import { SETTLEMENTS } from '../data/world';
 import * as S from './Screens';
 import { DialogueUI } from './DialogueUI';
+import { PadNav } from './PadNav';
+import { PAD_SLOTS } from '../engine/Input';
 import { ALL_BOOKS as BOOKS } from '../data/packs';
 import type { DialogueChoice, ResistKey } from '../data/types';
 import { KNOWN_AFTER } from '../game/Game';
@@ -45,6 +47,7 @@ export class UI {
   private targetTimer = 0;
   confirmTheft: string | null = null;
   dialogueUI: DialogueUI;
+  padNav: PadNav;
   private fading = false;
 
   constructor(public game: Game) {
@@ -68,8 +71,14 @@ export class UI {
     this.clickToPlay = h('div', { class: 'click-to-play hidden', onclick: () => this.game.input.lock() }, h('div', null, 'Click to continue'), h('small', null, 'Esc — menu · Tab — pack · J — journal · M — map'));
     this.root.append(this.dreamEl, this.damageEl, this.hud, this.log, this.layer, this.clickToPlay, this.fadeEl);
     this.dialogueUI = new DialogueUI(this);
+    this.padNav = new PadNav(this);
+    game.input.onDeviceChange = (d) => {
+      document.body.classList.toggle('pad', d === 'pad');
+      if (d === 'pad') (document.activeElement as HTMLElement | null)?.blur();
+    };
+    game.input.onPadLost = () => { if (this.game.running && !this.isPaused() && !this.game.player.dead) { this.open('pause'); this.message('The controller was disconnected.'); } };
     game.input.onLockChange = (locked) => {
-      if (!locked && this.game.running && !this.isPaused() && !this.game.player.dead) this.open('pause');
+      if (!locked && this.game.running && !this.game.trailerActive && !this.isPaused() && !this.game.player.dead) this.open('pause');
     };
   }
 
@@ -118,10 +127,23 @@ export class UI {
     return [weak.length ? `Weak to ${weak.join(', ')}` : '', strong.length ? `Resists ${strong.join(', ')}` : ''].filter(Boolean).join(' · ');
   }
 
-  /** Keys 1-6: ready a spell, or use an item. */
+  /** What a quick slot is called on the device in use. */
+  slotName(i: number) {
+    const { device, pad } = this.game.input, s = PAD_SLOTS[i];
+    return device === 'pad' ? `${s.shift ? pad.label('lb') : ''}${pad.label(s.button)}` : `${i + 1}`;
+  }
+  /** Put an item or spell in a quick slot, out of any other it was in. */
+  setSlot(i: number, what: string) {
+    const bar = this.game.state.player.hotbar, at = bar.indexOf(what), id = what.slice(what.indexOf(':') + 1);
+    if (at >= 0) bar[at] = null;
+    bar[i] = what;
+    this.message(`${what.startsWith('spell:') ? spellDef(id, this.game.state)?.name : this.game.itemName(id)} is on ${this.game.input.device === 'pad' ? '' : 'key '}${this.slotName(i)}.`);
+  }
+
+  /** Quick slots 1-6: ready a spell, or use an item. */
   useSlot(i: number) {
     const g = this.game, ps = g.state.player, slot = ps.hotbar[i];
-    if (!slot) { this.message(`Slot ${i + 1} is empty. Point at an item or spell in your pack or spellbook and press ${i + 1}.`); return; }
+    if (!slot) { this.message(g.input.device === 'pad' ? `Slot ${this.slotName(i)} is empty. Choose an item or spell in your pack or spellbook and press ${g.input.pad.label('y')}.` : `Slot ${i + 1} is empty. Point at an item or spell in your pack or spellbook and press ${i + 1}.`); return; }
     const [kind, id] = [slot.slice(0, slot.indexOf(':')), slot.slice(slot.indexOf(':') + 1)];
     if (kind === 'spell') { ps.readied = id; audio.play('ui'); return; }
     if (g.player.count(id) <= 0) { this.message(`You have no ${g.itemName(id)}.`); return; }
@@ -175,7 +197,7 @@ export class UI {
       const owned = t.kind === 'item' && (t.data as { owner?: string }).owner && !g.mayTake((t.data as { owner: string }).owner);
       const ownedC = t.kind === 'container' && (t.data as { owner?: string }).owner && !g.mayTake((t.data as { owner: string }).owner);
       this.prompt.innerHTML = '';
-      this.prompt.append(h('span', { class: 'key' }, 'E'), ` ${verb} `, h('b', { class: owned || ownedC ? 'owned' : '' }, t.label));
+      this.prompt.append(h('span', { class: 'key' }, g.input.keyName('interact')), ` ${verb} `, h('b', { class: owned || ownedC ? 'owned' : '' }, t.label));
       this.prompt.classList.add('show');
     } else this.prompt.classList.remove('show');
     this.crosshair.classList.toggle('active', !!t);
@@ -204,10 +226,10 @@ export class UI {
       const spell = slot?.startsWith('spell:') ? spellDef(id!, g.state) : null;
       const n = item ? p.count(id!) : 0;
       const on = (!!spell && ps.readied === id) || (!!item && p.isEquipped(id!));
-      return h('div', { class: `hot ${on ? 'on' : ''} ${item && !n ? 'gone' : ''}`, title: item?.name ?? spell?.name ?? '' }, h('i', null, i + 1), item ? item.icon : spell ? '✦' : '', n > 1 ? h('small', null, n) : null);
+      return h('div', { class: `hot ${on ? 'on' : ''} ${item && !n ? 'gone' : ''}`, title: item?.name ?? spell?.name ?? '' }, h('i', null, this.slotName(i)), item ? item.icon : spell ? '✦' : '', n > 1 ? h('small', null, n) : null);
     }));
     // click-to-continue overlay
-    this.clickToPlay.classList.toggle('hidden', g.input.locked || this.isPaused() || p.dead);
+    this.clickToPlay.classList.toggle('hidden', g.input.engaged || this.isPaused() || p.dead);
     for (const s of this.stack) s.refresh?.();
   }
 
@@ -262,32 +284,31 @@ export class UI {
     }
   }
 
+  /** Leave the top screen, if it can be left. */
+  back() {
+    const g = this.game, top = this.top();
+    if (!top) return;
+    if (!g.running || g.player.dead) { if (this.stack.length > 1) this.pop(); return; }
+    if (top.name === 'dialogue') this.dialogueUI.goodbye();
+    else if (!top.modal) this.pop(); // a modal screen must be answered
+  }
+
   handleKeys(input: Input) {
     const g = this.game;
-    if (!g.running) { if (input.keyPressed('Escape') && this.stack.length > 1) this.pop(); return; }
+    if (!g.running) { if (input.keyPressed('Escape')) this.back(); return; }
     if (g.player.dead) return;
     if (input.keyPressed('Escape')) {
-      if (this.stack.length) {
-        if (this.top()!.name === 'dialogue') this.dialogueUI.goodbye();
-        else if (this.top()!.modal) { /* must choose */ }
-        else this.pop();
-      } else this.open('pause');
+      if (this.stack.length) this.back(); else this.open('pause');
       return;
     }
+    if (input.device === 'pad') { this.handlePad(input); return; }
     for (let i = 0; i < 6; i++) {
       if (!input.keyPressed(`Digit${i + 1}`)) continue;
       const top = this.top()?.name;
       if (!top) this.useSlot(i);
-      else if ((top === 'inventory' || top === 'spells') && this.hovered) {
-        const bar = g.state.player.hotbar;
-        const at = bar.indexOf(this.hovered);
-        if (at >= 0) bar[at] = null;
-        bar[i] = this.hovered;
-        const id = this.hovered.slice(this.hovered.indexOf(':') + 1);
-        this.message(`${this.hovered.startsWith('spell:') ? spellDef(id, g.state)?.name : g.itemName(id)} is on key ${i + 1}.`);
-      }
+      else if ((top === 'inventory' || top === 'spells') && this.hovered) this.setSlot(i, this.hovered);
     }
-    const blocking = this.stack.some((s) => s.modal || ['dialogue', 'barter', 'container', 'levelup', 'pause', 'settings', 'save', 'load', 'controls', 'book', 'spellmaker', 'travel', 'training', 'buyspells', 'rest', 'arrest', 'prompt', 'credits'].includes(s.name));
+    const blocking = this.stack.some((s) => s.modal || ['dialogue', 'barter', 'container', 'levelup', 'pause', 'settings', 'save', 'load', 'controls', 'book', 'spellmaker', 'travel', 'training', 'buyspells', 'rest', 'arrest', 'prompt', 'credits', 'letters', 'quickslot'].includes(s.name));
     if (blocking) return;
     if (input.wasPressed('inventory')) this.open('inventory');
     else if (input.wasPressed('journal')) this.open('journal');
@@ -299,12 +320,24 @@ export class UI {
     else if (input.wasPressed('quickload')) g.load('quick');
   }
 
+  /** Controller buttons that belong to the interface while no screen is open. PadNav has them once one is. */
+  private handlePad(input: Input) {
+    if (this.stack.length) return;
+    const slot = input.padSlot();
+    if (input.pad.pressed('menu')) this.open('pause');
+    else if (input.pad.pressed('view')) this.open('inventory');
+    else if (slot >= 0) this.useSlot(slot);
+    input.pad.clearPressed(); // the screen this opened must not answer the same press
+  }
+
   updatePaused() { /* screens refresh themselves on interaction */ }
 
   // ───────────────────────── entry points used by the game ─────────────────────────
   openMainMenu() { this.closeAll(); this.push(S.mainMenu(this)); }
   openCreation() { this.closeAll(); this.push(S.creationScreen(this)); }
   openContainer(v: ContainerView) { this.push(S.containerScreen(this, v)); }
+  openLetters(field: HTMLInputElement) { this.push(S.lettersScreen(this, field)); }
+  openQuickSlots(what: string) { this.push(S.quickSlotScreen(this, what)); }
   openRest(inBed: boolean) { this.push(S.restScreen(this, inBed)); }
   openLevelUp() { this.push(S.levelUpScreen(this)); }
   openDeath() { this.push(S.deathScreen(this)); }

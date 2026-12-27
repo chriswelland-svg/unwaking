@@ -426,7 +426,9 @@ export class Trailer {
     this.view?.remove(); this.view = null;
   }
 
-  /** Play live in the browser (with sound). Click or Esc to stop. */
+  /** Ends the live playback, if there is one. */
+  stop: (() => void) | null = null;
+  /** Play live in the browser (with sound). Click, Esc or any controller button to stop. */
   play() {
     if (this.playing) return;
     audio.init();
@@ -440,7 +442,8 @@ export class Trailer {
     const vctx = view.getContext('2d')!;
     const music = audio.ctx ? buildSoundtrack(audio.ctx, this.cueTimes(), this.drumSpan(), this.duration, audio.ctx.currentTime + 0.1, audio.master) : null;
     let t = 0, last = performance.now();
-    const stop = () => { if (!this.playing) return; this.playing = false; music?.stop(); window.removeEventListener('keydown', onKey); this.end(); };
+    const stop = () => { if (!this.playing) return; this.playing = false; this.stop = null; music?.stop(); window.removeEventListener('keydown', onKey); this.end(); };
+    this.stop = stop;
     const onKey = (e: KeyboardEvent) => { if (e.code === 'Escape' || e.code === 'Space') stop(); };
     view.addEventListener('click', stop);
     window.addEventListener('keydown', onKey);

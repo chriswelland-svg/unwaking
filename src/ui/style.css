@@ -271,3 +271,20 @@ input[type='checkbox'] { accent-color: var(--gold); width: 16px; height: 16px; }
 .slider { appearance: none; height: 16px; background: linear-gradient(var(--line), var(--line)) center / 100% 1.5px no-repeat; }
 .slider::-webkit-slider-thumb { appearance: none; width: 11px; height: 16px; background: var(--gold); border: 1px solid var(--ink); border-radius: 2px 4px 3px 5px; }
 .slider::-moz-range-thumb { width: 9px; height: 14px; background: var(--gold); border: 1px solid var(--ink); border-radius: 2px 4px 3px 5px; }
+
+/* ── game controller ── */
+body.pad, body.pad #ui * { cursor: none; }
+body.pad #ui .overlay { pointer-events: none; } body.pad #ui .overlay * { pointer-events: none; }
+body.pad .keys-only { display: none; }
+.pad-focus { outline: 2px solid var(--gold); outline-offset: 1px; background-color: rgba(124, 47, 27, 0.14); }
+.row.pad-focus, .slot.pad-focus, .skill-row.pad-focus, .kv.pad-focus { outline-offset: -2px; }
+.pad-edit { background-color: #f3e7c9; outline-width: 3px; }
+.pad-legend { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 18px; padding: 5px 16px; white-space: nowrap; font-size: 14px; background: #e4d3ac var(--paper); border: 1px solid var(--ink); border-radius: 3px 6px 4px 7px; }
+.pad-legend .key { margin-right: 3px; }
+.pad-slip { position: absolute; max-width: 300px; padding: 8px 12px; font-size: 13px; line-height: 1.45; background: #e4d3ac var(--paper); border: 1px solid var(--ink); border-radius: 3px 6px 4px 7px; box-shadow: 0 4px 14px rgba(26, 17, 10, 0.4); }
+.pad-slip b { color: var(--gold); font-weight: normal; font-size: 15px; }
+.hot i { white-space: nowrap; }
+.letters-line { min-width: 460px; min-height: 40px; margin-bottom: 12px; padding: 6px 10px; font-size: 24px; border-bottom: 1px solid var(--line); }
+.letters { display: flex; flex-direction: column; gap: 6px; }
+.letters-row { display: flex; justify-content: center; gap: 6px; }
+.letter { width: 40px; padding: 8px 0; font-size: 18px; }
